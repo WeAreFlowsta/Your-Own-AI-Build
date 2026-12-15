@@ -35,6 +35,8 @@ pub(crate) fn extract_pptx_text_from_bytes(bytes: &[u8]) -> Result<String, Strin
     let mut slide_numbers: Vec<u32> = archive
         .file_names()
         .filter_map(|name| {
+            // zip 9 hands each name back as a result; an entry whose name cannot be read is not a slide.
+            let name = name.ok()?;
             name.strip_prefix("ppt/slides/slide")?
                 .strip_suffix(".xml")?
                 .parse()

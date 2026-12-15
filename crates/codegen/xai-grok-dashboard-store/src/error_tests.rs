@@ -4,7 +4,7 @@ fn sqlite_failure(code: rusqlite::ErrorCode, message: Option<&str>) -> rusqlite:
     rusqlite::Error::SqliteFailure(
         rusqlite::ffi::Error {
             code,
-            extended_code: 0,
+            extended_code: std::num::NonZero::new(1).expect("non-zero"),
         },
         message.map(str::to_owned),
     )
