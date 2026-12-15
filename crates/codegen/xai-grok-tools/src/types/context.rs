@@ -1,4 +1,4 @@
-use crate::implementations::grok_build::read_file::MAX_LINES_READ;
+use crate::implementations::grok_build::read_file::{MAX_LINES_READ, READ_FILE_MAX_TOKENS};
 use std::collections::HashMap;
 
 /// Client-configurable truncation settings. Scalar fields are optional — `None` means "use the tool's built-in default".
@@ -17,6 +17,17 @@ pub struct TruncationConfig {
     /// max_output_bytes`) never changes non-MCP readers like the opencode bash cap.
     pub mcp_max_output_bytes: Option<usize>,
     pub whole_read: WholeReadPolicy,
+    /// Max estimated tokens one `read_file` call returns. `None` keeps the built-in 25,000. The agent builder sets
+    /// it from the session model's context window ([`read_max_tokens_for_window`]), so a model with a large window
+    /// can read a large file in one call.
+    pub read_max_tokens: Option<usize>,
+}
+
+/// The read cap for a model whose context window is `window_tokens`: an eighth of the window, never below the
+/// built-in cap (small windows are protected by the inline result caps, not by this one) and never above 150,000
+/// tokens, which leaves room for the rest of the turn on the largest windows.
+pub fn read_max_tokens_for_window(window_tokens: u64) -> usize {
+    ((window_tokens / 8) as usize).clamp(READ_FILE_MAX_TOKENS, 150_000)
 }
 
 /// Which files `read_file` returns whole under the token cap; a bit that is off makes its class a regular file.
@@ -39,6 +50,11 @@ impl TruncationConfig {
     /// Resolved max lines per `read_file` window.
     pub fn max_lines_read(&self) -> usize {
         self.max_lines_read.unwrap_or(MAX_LINES_READ)
+    }
+
+    /// Resolved max estimated tokens per `read_file` call.
+    pub fn read_max_tokens(&self) -> usize {
+        self.read_max_tokens.unwrap_or(READ_FILE_MAX_TOKENS)
     }
 
     /// Resolve the max output bytes for a specific tool.
@@ -126,6 +142,19 @@ impl TruncationConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_cap_follows_the_window_between_its_floor_and_ceiling() {
+        assert_eq!(TruncationConfig::default().read_max_tokens(), READ_FILE_MAX_TOKENS);
+        // Small and mid windows keep the built-in cap.
+        assert_eq!(read_max_tokens_for_window(16_000), 25_000);
+        assert_eq!(read_max_tokens_for_window(200_000), 25_000);
+        // An eighth of the window above that.
+        assert_eq!(read_max_tokens_for_window(400_000), 50_000);
+        assert_eq!(read_max_tokens_for_window(1_048_576), 131_072);
+        // Never past the ceiling.
+        assert_eq!(read_max_tokens_for_window(4_000_000), 150_000);
+    }
 
     #[test]
     fn max_lines_read_default_and_override() {

@@ -72,6 +72,24 @@ pub const MAX_LINES_READ: usize = 1_000;
 pub fn exceeds_read_cap(text: &str) -> bool {
     xai_token_estimation::estimate_tokens(text) > READ_FILE_MAX_TOKENS as u64
 }
+/// Whether `text` exceeds a session's own read cap (see `TruncationConfig::read_max_tokens`).
+fn exceeds_tokens(text: &str, cap_tokens: usize) -> bool {
+    xai_token_estimation::estimate_tokens(text) > cap_tokens as u64
+}
+/// How many of `text`'s leading lines fit under `cap_tokens`, by the same byte estimate the cap uses.
+fn lines_that_fit(text: &str, cap_tokens: usize) -> usize {
+    let budget = cap_tokens.saturating_mul(xai_token_estimation::BYTES_PER_TOKEN as usize);
+    let mut used = 0usize;
+    let mut lines = 0usize;
+    for line in text.split_inclusive('\n') {
+        used += line.len();
+        if used > budget {
+            break;
+        }
+        lines += 1;
+    }
+    lines
+}
 pub use crate::implementations::read_file::{
     FileMetadata, PDF_MAX_PAGES_PER_READ, bytes_to_metadata, parse_page_range,
 };
@@ -402,7 +420,7 @@ pub(crate) async fn run_read_file(
     invoking_param_names: &crate::types::resources::InvokingToolParamNames,
     slot: Option<&crate::types::source_summary::SourceSummarySlot>,
 ) -> Result<ReadFileOutput, xai_tool_runtime::ToolError> {
-    let (cwd, display_cwd, fs, hints_enabled, max_lines, whole_read_policy);
+    let (cwd, display_cwd, fs, hints_enabled, max_lines, whole_read_policy, read_cap);
     {
         let res = resources.lock().await;
         cwd = match cwd_override {
@@ -415,6 +433,7 @@ pub(crate) async fn run_read_file(
         let truncation = res.get::<TruncationCfg>().map(|t| &t.0);
         max_lines = truncation.map_or(MAX_LINES_READ, TruncationConfig::max_lines_read);
         whole_read_policy = truncation.map(|t| t.whole_read).unwrap_or_default();
+        read_cap = truncation.map_or(READ_FILE_MAX_TOKENS, TruncationConfig::read_max_tokens);
     }
     let joined_path = resolve_model_path(&cwd, display_cwd.as_deref(), &input.path);
     let is_whole_read = (whole_read_policy.skill_markdown && is_skill_markdown(&joined_path))
@@ -610,7 +629,7 @@ pub(crate) async fn run_read_file(
     let whole_candidate =
         is_whole_read.then(|| extract_file_content_lines(&file_content, None, None, total_lines));
     let whole_read = match whole_candidate {
-        Some(full) if exceeds_read_cap(&full.content) => {
+        Some(full) if exceeds_tokens(&full.content, read_cap) => {
             observed.note_token_fallback();
             None
         }
@@ -651,7 +670,7 @@ pub(crate) async fn run_read_file(
             invoking_param_names.resolve("offset"),
         );
     }
-    if exceeds_read_cap(&extracted.content) {
+    if exceeds_tokens(&extracted.content, read_cap) {
         let token_count = crate::util::truncate::estimate_tokens(&extracted.content);
         let (grep_name, execute_name);
         {
@@ -677,6 +696,14 @@ pub(crate) async fn run_read_file(
         } else {
             String::new()
         };
+        // Say how much WOULD fit, so the next call does not have to guess (long lines make the count far from obvious).
+        let fits = lines_that_fit(&extracted.content, read_cap);
+        let fit_hint = if fits > 0 {
+            let from = input.offset.map_or_else(|| "1".to_string(), |v| v.to_string());
+            format!("\nAbout {fits} lines fit in one read from {offset_param}={from}: use `{limit_param}`={fits} or less.")
+        } else {
+            String::new()
+        };
         let range_specified = input.offset.is_some() || input.limit.is_some();
         let msg = if range_specified {
             let off = input
@@ -687,15 +714,15 @@ pub(crate) async fn run_read_file(
                 .map_or_else(|| "to end".to_string(), |v| v.to_string());
             format!(
                 "The requested line range ({offset_param}={off}, {limit_param}={lim}) contains {token_count} tokens, \
-                 which exceeds the maximum allowed tokens ({READ_FILE_MAX_TOKENS} tokens).\n\
+                 which exceeds the maximum allowed tokens ({read_cap} tokens).\n\
                  Try a smaller `{limit_param}`, a different starting `{offset_param}`, \
-                 or use the '{grep_name}' tool to search for specific content.{single_line_hint}"
+                 or use the '{grep_name}' tool to search for specific content.{fit_hint}{single_line_hint}"
             )
         } else {
             format!(
-                "File content ({token_count} tokens) exceeds maximum allowed tokens ({READ_FILE_MAX_TOKENS} tokens).\n\
+                "File content ({token_count} tokens) exceeds maximum allowed tokens ({read_cap} tokens).\n\
                  Please use {offset_param} and {limit_param} parameters to read a shorter range, \
-                 or use the '{grep_name}' to search for specific content.{single_line_hint}"
+                 or use the '{grep_name}' to search for specific content.{fit_hint}{single_line_hint}"
             )
         };
         observed.reject_tokens();
@@ -1522,6 +1549,65 @@ mod tests {
                 );
                 assert!(!msg.contains("Please use offset and limit parameters"));
             }
+            other => panic!("Expected FileTooLarge, got {:?}", other),
+        }
+    }
+    /// The cap is the session's own (set from its model's window): the range the built-in cap refuses is read
+    /// under a larger one, and a refusal says how many lines would fit.
+    #[tokio::test]
+    async fn read_cap_is_the_sessions_and_a_refusal_says_what_fits() {
+        let tmp = TempDir::new().unwrap();
+        let line = "x".repeat(200);
+        let big_content = std::iter::repeat_n(line.as_str(), 1100)
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(tmp.path().join("big.txt"), &big_content).unwrap();
+        let read = |cap: Option<usize>| {
+            let mut resources = test_resources(tmp.path());
+            resources.insert(TemplateRenderer::new(
+                [(ToolKind::Search, "Grep".to_string())].into(),
+                Default::default(),
+            ));
+            if cap.is_some() {
+                resources.insert(TruncationCfg(TruncationConfig {
+                    read_max_tokens: cap,
+                    ..TruncationConfig::default()
+                }));
+            }
+            let input = ReadFileInput {
+                path: "big.txt".to_string(),
+                offset: Some(1),
+                limit: Some(800),
+                pages: None,
+                format: None,
+            };
+            xai_tool_runtime::Tool::run(&ReadFileTool, test_ctx(resources.into_shared()), input)
+        };
+        // 800 lines of 200 characters are about 40,000 tokens: over the built-in 25,000.
+        match read(None).await.unwrap() {
+            ReadFileOutput::FileTooLarge(msg) => {
+                assert!(msg.contains("(25000 tokens)"), "{msg}");
+                let fits: usize = msg
+                    .split("About ")
+                    .nth(1)
+                    .and_then(|rest| rest.split(' ').next())
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or_else(|| panic!("no count of lines that fit: {msg}"));
+                assert!((400..500).contains(&fits), "{fits} lines: {msg}");
+                assert!(msg.contains("lines fit in one read from offset=1"), "{msg}");
+                assert!(msg.contains(&format!("`limit`={fits} or less")), "{msg}");
+            }
+            other => panic!("Expected FileTooLarge, got {:?}", other),
+        }
+        // A model with a 400,000-token window reads up to 50,000 tokens at once.
+        let cap = crate::types::context::read_max_tokens_for_window(400_000);
+        assert!(
+            !matches!(read(Some(cap)).await.unwrap(), ReadFileOutput::FileTooLarge(_)),
+            "the range fits the larger cap"
+        );
+        // And a cap smaller than the range still refuses, naming its own number.
+        match read(Some(30_000)).await.unwrap() {
+            ReadFileOutput::FileTooLarge(msg) => assert!(msg.contains("(30000 tokens)"), "{msg}"),
             other => panic!("Expected FileTooLarge, got {:?}", other),
         }
     }

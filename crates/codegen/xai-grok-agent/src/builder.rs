@@ -1196,6 +1196,19 @@ impl AgentBuilder {
                 ),
             );
         }
+        // The read cap follows the model this agent talks to: a large window reads a large file in one call.
+        // Only that field is set, so whatever else is seeded (per-tool caps, the MCP cap above) stays.
+        if let Some(window) = self.context_window_tokens {
+            let toolset = tool_bridge.toolset();
+            let mut resources = toolset.resources.lock().await;
+            let mut cfg = resources
+                .get::<xai_grok_tools::types::resources::TruncationCfg>()
+                .map(|c| c.0.clone())
+                .unwrap_or_default();
+            cfg.read_max_tokens =
+                Some(xai_grok_tools::types::context::read_max_tokens_for_window(window));
+            resources.insert(xai_grok_tools::types::resources::TruncationCfg(cfg));
+        }
         if let Some(names) = self.persisted_announced_skill_names {
             tool_bridge.restore_announced_skill_names(names).await;
         }
