@@ -1,0 +1,82 @@
+name: Tests
+
+# The gate for this fork: the helper compiles, the suites that are fully
+# green stay green, and no dependency carries a known advisory.
+#
+# Upstream's whole test set is not run here on purpose: part of it expects
+# things this fork removed or turned off (uploads, telemetry, scanning other
+# tools' folders, a hosted default address). Those are listed in the fork's
+# record; the suites below have no such tests.
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  RUST_MIN_STACK: "67108864"
+
+jobs:
+  test:
+    name: Check and test (linux)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          version: "29.3"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tests
+
+      - name: The helper compiles
+        run: cargo check --locked -p xai-grok-pager-bin
+
+      - name: Storage suites
+        run: >
+          cargo test --locked
+          -p xai-sqlite-journal
+          -p xai-grok-memory
+          -p xai-grok-session-search
+          -p xai-grok-dashboard-store
+          -p xai-grok-foreign-sessions
+          -p xai-fast-worktree
+
+      - name: Permission rules
+        run: cargo test --locked -p xai-grok-permission-rules
+
+      - name: Add-on tools (MCP)
+        run: cargo test --locked -p xai-grok-mcp
+
+      - name: Sign-in code
+        run: cargo test --locked -p xai-grok-login
+
+      - name: Read tool and its limits
+        run: cargo test --locked -p xai-grok-tools --lib -- read_file types::context
+
+  audit:
+    name: Dependency advisories
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      # RUSTSEC-2023-0071 (rsa): used only to make keys in the sign-in crate's tests; not in the shipped helper.
+      - name: No known advisories
+        run: cargo audit --ignore RUSTSEC-2023-0071
