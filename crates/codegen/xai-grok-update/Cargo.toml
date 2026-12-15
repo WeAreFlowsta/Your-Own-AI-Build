@@ -15,8 +15,13 @@ serde_json = { workspace = true }
 time = { workspace = true, features = ["serde"] }
 tokio = { workspace = true, features = ["fs", "process", "io-util", "macros", "time"] }
 tracing = { workspace = true }
-xai-grok-shell = { workspace = true }
+xai-grok-shell = { path = "../xai-grok-shell", default-features = false }
 xai-grok-version = { workspace = true }
+
+# Upstream's feature names, kept so the crates that name them resolve.
+[features]
+default = ["xai-grok-shell/default"]
+default-bazel = []
 
 [dev-dependencies]
 tempfile = { workspace = true }
