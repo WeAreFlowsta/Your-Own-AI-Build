@@ -77,6 +77,15 @@ fn summary_wall_clock_secs(configured: u64, context_window: u64) -> u64 {
         configured
     }
 }
+/// Room for what the person asked before the last message, carried over a summary: a sixteenth of a small window.
+/// A larger window keeps the last message only, as before; its summary has room for the rest.
+fn earlier_queries_tokens(context_window: u64) -> u64 {
+    if is_small_window(context_window) {
+        context_window / 16
+    } else {
+        0
+    }
+}
 /// The summarizer is sent the tool definitions only to match the engine's prompt cache.
 /// In a small window they take the room the conversation needs, so they stay out when both do not fit.
 fn summarize_without_tools(estimate: u64, tool_tokens: u64, context_window: u64) -> bool {
@@ -1443,6 +1452,7 @@ impl SessionActor {
                     &conversation,
                     CompactionInputs {
                         goal_objective: self.goal_objective_for_compaction(),
+                        earlier_queries_tokens: earlier_queries_tokens(context_window),
                         ..Default::default()
                     },
                 )
@@ -1641,6 +1651,7 @@ impl SessionActor {
                             workflows,
                             workflow_tool_name,
                             goal_objective: self.goal_objective_for_compaction(),
+                            earlier_queries_tokens: earlier_queries_tokens(context_window),
                             ..Default::default()
                         },
                     )

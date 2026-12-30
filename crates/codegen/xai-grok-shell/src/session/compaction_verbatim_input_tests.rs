@@ -135,8 +135,19 @@ fn a_small_window_asks_for_a_short_summary() {
     let small = build_compaction_prompt_for_window(None, false, 16_384);
     assert!(small.contains("under 900 words"));
     assert!(!small.contains("few thousand words"));
+    let unfinished = small
+        .find("name what is left under Pending Tasks")
+        .expect("a small window is told to name what is left");
+    assert!(unfinished < small.find("Do NOT call or use any tools").unwrap());
     assert_eq!(
         build_compaction_prompt_for_window(None, false, 200_000),
         build_compaction_prompt(None, false)
     );
+}
+
+#[test]
+fn a_small_window_carries_the_earlier_requests_over_a_summary() {
+    assert_eq!(earlier_queries_tokens(16_384), 1_024);
+    assert_eq!(earlier_queries_tokens(32_768), 2_048);
+    assert_eq!(earlier_queries_tokens(200_000), 0);
 }

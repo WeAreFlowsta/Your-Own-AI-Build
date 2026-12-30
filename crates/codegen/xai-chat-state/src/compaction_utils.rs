@@ -291,7 +291,7 @@ fn truncate_item_to_tokens(item: ConversationItem, max_tokens: u64) -> Conversat
     let max_bytes = (max_tokens as usize).saturating_mul(4);
     match item {
         ConversationItem::ToolResult(mut t) => {
-            if let Some(s) = truncate_text_to_bytes(&t.content, max_bytes) {
+            if let Some(s) = truncate_tool_result(&t.content, max_bytes) {
                 t.content = s;
             }
             ConversationItem::ToolResult(t)
@@ -317,20 +317,34 @@ fn truncate_item_to_tokens(item: ConversationItem, max_tokens: u64) -> Conversat
 }
 /// Char-boundary-safe prefix of `s` (incl. truncation marker) within `max_bytes`; `None` if `s` already fits.
 fn truncate_text_to_bytes(s: &str, max_bytes: usize) -> Option<std::sync::Arc<str>> {
+    let (kept, dropped) = text_prefix(s, max_bytes, 64)?;
+    Some(std::sync::Arc::<str>::from(format!(
+        "{kept}\n[... truncated {dropped} bytes to fit the compaction window ...]"
+    )))
+}
+/// [`truncate_text_to_bytes`] for a tool result, with a marker that says what the cut means.
+/// Told only of a number of bytes, a model writes that a value below the cut is not in the file, and every later
+/// summary repeats it as a fact.
+fn truncate_tool_result(s: &str, max_bytes: usize) -> Option<std::sync::Arc<str>> {
+    // The longer marker needs room of its own.
+    if max_bytes < 1_024 {
+        return truncate_text_to_bytes(s, max_bytes);
+    }
+    let (kept, dropped) = text_prefix(s, max_bytes, 224)?;
+    Some(std::sync::Arc::<str>::from(format!(
+        "{kept}\n[... truncated: the last {dropped} bytes are not shown here. NOT FULLY READ: what they hold is unknown, so it has to be read again, by itself, before saying what is or is not in it ...]"
+    )))
+}
+/// The first part of `s` that leaves `marker_reserve` of `max_bytes` free, and how many bytes that drops.
+fn text_prefix(s: &str, max_bytes: usize, marker_reserve: usize) -> Option<(&str, usize)> {
     if s.len() <= max_bytes {
         return None;
     }
-    const MARKER_RESERVE: usize = 64;
-    let keep = max_bytes.saturating_sub(MARKER_RESERVE);
-    let mut end = keep.min(s.len());
+    let mut end = max_bytes.saturating_sub(marker_reserve).min(s.len());
     while end > 0 && !s.is_char_boundary(end) {
         end -= 1;
     }
-    let dropped = s.len() - end;
-    Some(std::sync::Arc::<str>::from(format!(
-        "{}\n[... truncated {dropped} bytes to fit the compaction window ...]",
-        s.get(..end)?
-    )))
+    Some((s.get(..end)?, s.len() - end))
 }
 /// Tags injected by the runtime that should be stripped from user queries.
 const SYSTEM_TAGS: &[&str] = &[
@@ -448,6 +462,40 @@ fn find_last_real_user_item(conversation: &[ConversationItem]) -> Option<&Conver
 /// `None` when no real user query is found.
 pub fn extract_last_real_user_query(conversation: &[ConversationItem]) -> Option<String> {
     find_last_real_user_item(conversation).map(|item| extract_user_query(&item.text_content()))
+}
+/// Goes before an earlier query in a compacted history; [`extract_user_query`] strips it again.
+const EARLIER_QUERY_NOTE: &str = "<system-reminder>\nAn earlier message from the user, word for word. The summary below says what has been done about it.\n</system-reminder>";
+/// An earlier query as it stands in a compacted history.
+fn earlier_query_item(query: &str) -> ConversationItem {
+    ConversationItem::user(format!("{EARLIER_QUERY_NOTE}\n{}", wrap_user_query(query)))
+}
+/// What the person asked before the last real query, oldest first, within `max_tokens`.
+/// The last one is often only "go on"; alone in a compacted history it leaves the model to guess the work, and each
+/// further summary is then made from that guess. The newest are kept first, and a repeated one once.
+fn earlier_user_queries(conversation: &[ConversationItem], max_tokens: u64) -> Vec<String> {
+    let queries = extract_real_user_queries(conversation);
+    let Some((last, earlier)) = queries.split_last() else {
+        return Vec::new();
+    };
+    let note_tokens = estimate_item_tokens(&earlier_query_item(""));
+    let mut room = max_tokens;
+    let mut kept: Vec<String> = Vec::new();
+    for query in earlier.iter().rev() {
+        if query.is_empty() || query == last || kept.contains(query) {
+            continue;
+        }
+        let text_room = room.saturating_sub(note_tokens);
+        // Less than this holds no request worth reading.
+        if text_room < 32 {
+            break;
+        }
+        let text = truncate_text_to_bytes(query, (text_room as usize).saturating_mul(4))
+            .map_or_else(|| query.clone(), |cut| cut.to_string());
+        room = room.saturating_sub(estimate_item_tokens(&earlier_query_item(&text)));
+        kept.push(text);
+    }
+    kept.reverse();
+    kept
 }
 /// Extract messages since the last user message. Tool results are placeholder-replaced.
 /// Uses the raw `User` boundary, which includes synthetics.
@@ -670,6 +718,8 @@ pub struct CompactionStateContext {
     /// The last real user query text (skips synthetic injections and
     /// auto-continue prompts).
     pub last_user_query: Option<String>,
+    /// What the person asked before `last_user_query`, oldest first ([`CompactionInputs::earlier_queries_tokens`]).
+    pub earlier_user_queries: Vec<String>,
     /// Image parts and `<image_files>` block of the turn `last_user_query` came from; empty for a goal objective.
     pub images: CompactionImageContext,
     /// Files the agent edited this session (from agent_edited_paths).
@@ -706,20 +756,27 @@ pub struct CompactionInputs {
     pub workflow_tool_name: Option<String>,
     /// When set, used as `last_user_query` so compact cannot revive a stale pre-goal prompt.
     pub goal_objective: Option<String>,
+    /// Room for what the person asked before the last query, kept word for word. `0` keeps the last query only.
+    pub earlier_queries_tokens: u64,
 }
 impl CompactionStateContext {
     /// Build the state context from current session state.
     /// Uses a typed compaction boundary; `last_user_query` prefers `inputs.goal_objective` when set.
     pub async fn build(conversation: &[ConversationItem], inputs: CompactionInputs) -> Self {
-        let (last_user_query, mut images) = match inputs
+        let (last_user_query, earlier_user_queries, mut images) = match inputs
             .goal_objective
             .filter(|objective| !objective.trim().is_empty())
         {
-            Some(objective) => (Some(objective), CompactionImageContext::default()),
+            Some(objective) => (
+                Some(objective),
+                Vec::new(),
+                CompactionImageContext::default(),
+            ),
             None => {
                 let last = find_last_real_user_item(conversation);
                 (
                     last.map(|item| extract_user_query(&item.text_content())),
+                    earlier_user_queries(conversation, inputs.earlier_queries_tokens),
                     last.map(image_context_from_item).unwrap_or_default(),
                 )
             }
@@ -733,6 +790,7 @@ impl CompactionStateContext {
             agent_message_anchor: extract_latest_agent_message(conversation),
             recent_messages: extract_messages_since_last_compaction_anchor(conversation),
             last_user_query,
+            earlier_user_queries,
             images,
             agent_edited_paths: inputs.agent_edited_paths.into_iter().collect(),
             running_tasks: inputs.running_tasks,
@@ -771,6 +829,7 @@ impl CompactionStateContext {
                 .or_else(|| extract_latest_agent_message(&self.recent_messages)),
             recent_messages: Vec::new(),
             last_user_query: self.last_user_query.clone(),
+            earlier_user_queries: self.earlier_user_queries.clone(),
             images: self.images.clone(),
             agent_edited_paths: self.agent_edited_paths.clone(),
             running_tasks: self.running_tasks.clone(),
@@ -1034,6 +1093,13 @@ pub fn build_compacted_history(input: CompactedHistoryInput<'_>) -> Vec<Conversa
     if let Some(reminder) = project_instructions {
         compacted.push(ConversationItem::project_instructions(reminder.clone()));
     }
+    compacted.extend(
+        input
+            .state_context
+            .earlier_user_queries
+            .iter()
+            .map(|query| earlier_query_item(query)),
+    );
     let anchor = input
         .state_context
         .agent_message_anchor

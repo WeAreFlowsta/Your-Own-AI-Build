@@ -2191,6 +2191,7 @@ The user asked to read main.rs and lib.rs. main.rs prints hello world, lib.rs ha
 #[test]
 fn generation_zero_compaction_keeps_legacy_project_instructions() {
     let state_context = CompactionStateContext {
+        earlier_user_queries: vec![],
         cwd_generation: 0,
         destination_project_instructions: Some("destination rules".into()),
         agent_message_anchor: None,
@@ -2222,6 +2223,7 @@ fn generation_zero_compaction_keeps_legacy_project_instructions() {
 #[test]
 fn relocated_compaction_uses_destination_project_instructions() {
     let state_context = CompactionStateContext {
+        earlier_user_queries: vec![],
         cwd_generation: 1,
         destination_project_instructions: Some("destination rules".into()),
         agent_message_anchor: None,
@@ -2253,6 +2255,7 @@ fn relocated_compaction_uses_destination_project_instructions() {
 #[test]
 fn relocated_compaction_does_not_restore_source_instructions_when_destination_has_none() {
     let state_context = CompactionStateContext {
+        earlier_user_queries: vec![],
         cwd_generation: 1,
         destination_project_instructions: None,
         agent_message_anchor: None,
@@ -2287,6 +2290,7 @@ fn relocated_compaction_does_not_restore_source_instructions_when_destination_ha
 #[test]
 fn build_compacted_history_tags_agents_md_with_project_instructions() {
     let state_context = CompactionStateContext {
+        earlier_user_queries: vec![],
         cwd_generation: 0,
         destination_project_instructions: None,
         agent_message_anchor: None,
@@ -2335,6 +2339,7 @@ fn build_compacted_history_tags_agents_md_with_project_instructions() {
 #[test]
 fn build_compacted_history_omits_agents_md_when_none() {
     let state_context = CompactionStateContext {
+        earlier_user_queries: vec![],
         cwd_generation: 0,
         destination_project_instructions: None,
         agent_message_anchor: None,
@@ -3542,4 +3547,113 @@ fn fit_for_summary_repeats_nothing_that_was_kept() {
         fit_conversation_for_summary(small_window_session(), 1_000_000).len(),
         8
     );
+}
+/// One round as the shell runs it: state from the history, then the history that replaces it.
+async fn compact_once(
+    conversation: &[ConversationItem],
+    summary: &str,
+    earlier_queries_tokens: u64,
+) -> Vec<ConversationItem> {
+    let state = CompactionStateContext::build(
+        conversation,
+        CompactionInputs {
+            earlier_queries_tokens,
+            ..Default::default()
+        },
+    )
+    .await
+    .for_compaction();
+    build_compacted_history(CompactedHistoryInput {
+        system_message: ConversationItem::system("sys"),
+        user_message_prefix: "prefix".to_string(),
+        agents_md_reminder: None,
+        state_context: &state,
+        compaction_summary: format!("<summary>{summary}</summary>"),
+        system_reminder: None,
+        summary_before_recent: false,
+        transcript_hint: None,
+        summary_count: 1,
+    })
+}
+#[tokio::test]
+async fn the_request_behind_a_go_on_outlives_every_summary() {
+    let go_on = || ConversationItem::user("<user_query>\ngo on\n</user_query>");
+    let mut conv = small_window_session();
+    conv.push(go_on());
+    for round in 0..4 {
+        conv = compact_once(&conv, &format!("round {round}"), 1_024).await;
+        let queries = extract_real_user_queries(&conv);
+        assert_eq!(
+            queries,
+            vec![
+                "make a backup of main.py, change nothing".to_string(),
+                "go on".to_string()
+            ],
+            "round {round}"
+        );
+        let at = |needle: &str| {
+            conv.iter()
+                .position(|i| i.text_content().contains(needle))
+                .unwrap()
+        };
+        assert!(at("make a backup") < at("\ngo on\n"));
+        assert!(at("\ngo on\n") < at(&format!("round {round}")));
+        assert_eq!(
+            at("make a backup"),
+            at("An earlier message from the user"),
+            "marked as an earlier one"
+        );
+        // The person says it again: told once.
+        conv.push(ConversationItem::assistant("on to the next file"));
+        conv.push(go_on());
+    }
+}
+#[tokio::test]
+async fn without_room_for_them_only_the_last_query_is_carried() {
+    let mut conv = small_window_session();
+    conv.push(ConversationItem::user("go on"));
+    let out = compact_once(&conv, "s", 0).await;
+    assert_eq!(extract_real_user_queries(&out), vec!["go on".to_string()]);
+}
+#[tokio::test]
+async fn earlier_queries_keep_the_newest_within_their_room() {
+    let mut conv = vec![ConversationItem::system("sys")];
+    for n in 0..40 {
+        conv.push(ConversationItem::user(format!(
+            "request {n:02} {}",
+            "q".repeat(400)
+        )));
+        conv.push(ConversationItem::assistant("done"));
+    }
+    let out = compact_once(&conv, "s", 1_024).await;
+    let queries = extract_real_user_queries(&out);
+    assert!(queries.len() > 3 && queries.len() < 12, "{}", queries.len());
+    assert!(queries.last().unwrap().starts_with("request 39"));
+    assert!(queries.iter().any(|q| q.starts_with("request 38")));
+    assert!(queries.is_sorted(), "oldest first");
+    let est: u64 = out
+        .iter()
+        .filter(|i| i.text_content().contains("An earlier message"))
+        .map(estimate_item_tokens)
+        .sum();
+    assert!(est <= 1_024 + 32, "stays in its room, got {est}");
+}
+#[test]
+fn a_cut_tool_result_says_it_was_not_fully_read() {
+    let out = fit_conversation_for_summary(small_window_session(), 5_000);
+    let cut = out
+        .iter()
+        .find_map(|i| match i {
+            ConversationItem::ToolResult(t) => Some(t.content.to_string()),
+            _ => None,
+        })
+        .expect("the most recent result is in the request");
+    assert!(cut.starts_with("bbb"));
+    assert!(cut.contains("NOT FULLY READ") && cut.contains("truncated"));
+    // Never longer than the room it was given, and whole when it fits.
+    let text = "é".repeat(4_000);
+    let short = truncate_tool_result(&text, 2_000).unwrap();
+    assert!(short.len() <= 2_000, "{}", short.len());
+    assert!(truncate_tool_result("short", 2_000).is_none());
+    assert!(truncate_tool_result(&text, 200).unwrap().len() <= 200);
 }

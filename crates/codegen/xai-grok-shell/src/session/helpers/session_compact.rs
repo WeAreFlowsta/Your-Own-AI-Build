@@ -251,6 +251,11 @@ pub(crate) fn is_small_window(context_window: u64) -> bool {
 /// How long the default prompt lets a summary be.
 const SUMMARY_LENGTH_SENTENCE: &str = "so aim for at most a few thousand words.";
 
+/// Where [`detailed_compaction_prompt`] turns to how to answer.
+const NO_TOOLS_SENTENCE: &str = "IMPORTANT: Do NOT call or use any tools.";
+/// For a small window, whose session is summarized with work half done and results cut short.
+/// Without it a small model calls the task complete with files unread and fills in their values.
+const UNFINISHED_WORK_PARAGRAPH: &str = "IMPORTANT: Say what is done and what is not. A file is read only if its content is shown above, or an earlier summary gives what was found in it. A result marked NOT FULLY READ is not read: write \"not fully read\" for it, never that something is missing from it. Give no value you have not seen. If any part of the user's request is left, the task is not complete: name what is left under Pending Tasks, file by file where it is about files.";
 /// [`build_compaction_prompt`] with the summary's length set by a small window.
 /// A few thousand words would fill a 16k window again at once.
 pub(crate) fn build_compaction_prompt_for_window(
@@ -263,6 +268,11 @@ pub(crate) fn build_compaction_prompt_for_window(
         return prompt;
     }
     let words = (context_window / 18 / 100).max(4) * 100;
+    let prompt = prompt.replacen(
+        NO_TOOLS_SENTENCE,
+        &format!("{UNFINISHED_WORK_PARAGRAPH}\n\n{NO_TOOLS_SENTENCE}"),
+        1,
+    );
     prompt.replacen(
         SUMMARY_LENGTH_SENTENCE,
         &format!(
