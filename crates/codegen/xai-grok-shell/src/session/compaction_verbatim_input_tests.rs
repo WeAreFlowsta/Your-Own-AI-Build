@@ -1,6 +1,7 @@
 use super::{
     CompactInputStage, SUMMARY_BUDGET_RESERVE_TOKENS, fitted_input_budget, lossy_input_budget,
-    start_verbatim_compact_turns, summarize_without_tools,
+    start_verbatim_compact_turns, summarize_without_tools, summary_reserve_tokens,
+    summary_wall_clock_secs,
 };
 use xai_chat_state::estimate_conversation_tokens;
 use xai_grok_sampling_types::ConversationItem;
@@ -51,7 +52,7 @@ fn a_small_window_leaves_room_for_the_conversation() {
     for window in [12_288, 16_384, 32_768, 65_536] {
         let room = fitted_input_budget(window, 0).saturating_sub(SYSTEM_CHARS as u64 / 4);
         assert!(
-            room > window / 4,
+            room > window / 6,
             "{window}: {room} tokens for the conversation"
         );
         assert!(lossy_input_budget(window, 0) <= fitted_input_budget(window, 0));
@@ -63,7 +64,7 @@ fn a_small_window_leaves_room_for_the_conversation() {
 #[test]
 fn tool_definitions_give_way_only_when_a_small_window_cannot_hold_both() {
     assert!(summarize_without_tools(8_000, TOOL_TOKENS, 16_384));
-    assert!(!summarize_without_tools(3_000, TOOL_TOKENS, 16_384));
+    assert!(!summarize_without_tools(1_500, TOOL_TOKENS, 16_384));
     assert!(!summarize_without_tools(900_000, TOOL_TOKENS, 200_000));
 }
 
@@ -106,6 +107,24 @@ fn a_full_small_window_is_summarized_from_what_was_said() {
         );
         assert!(estimate_conversation_tokens(&out) <= fitted_input_budget(window, 0) + 64);
     }
+}
+
+/// Measured 2026-12-30: 18,800 tokens of conversation and 5,500 of tools by the estimate were 32,607 for the model.
+#[test]
+fn a_small_window_keeps_its_reserve_when_the_text_is_denser_than_the_estimate() {
+    assert!(summarize_without_tools(18_800, 5_500, 32_768));
+    for window in [16_384, 32_768, 65_536] {
+        let real = fitted_input_budget(window, 0) * 4 / 3;
+        assert!(real + summary_reserve_tokens(window) <= window);
+        assert!(lossy_input_budget(window, 0) < fitted_input_budget(window, 0));
+    }
+}
+
+#[test]
+fn a_small_window_gets_time_to_write_its_summary() {
+    assert_eq!(summary_wall_clock_secs(300, 32_768), 1_200);
+    assert_eq!(summary_wall_clock_secs(300, 200_000), 300);
+    assert_eq!(summary_wall_clock_secs(0, 32_768), 0);
 }
 
 #[test]

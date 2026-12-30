@@ -66,6 +66,17 @@ fn summary_reserve_tokens(context_window: u64) -> u64 {
         SUMMARY_BUDGET_RESERVE_TOKENS
     }
 }
+/// The least time a summary gets in a small window: a model on the person's own computer can write 5 tokens a second.
+/// A runaway is bounded there by the window itself.
+const SMALL_WINDOW_SUMMARY_SECS: u64 = 1_200;
+/// The limit on writing one summary; 0 stays off.
+fn summary_wall_clock_secs(configured: u64, context_window: u64) -> u64 {
+    if configured > 0 && is_small_window(context_window) {
+        configured.max(SMALL_WINDOW_SUMMARY_SECS)
+    } else {
+        configured
+    }
+}
 /// The summarizer is sent the tool definitions only to match the engine's prompt cache.
 /// In a small window they take the room the conversation needs, so they stay out when both do not fit.
 fn summarize_without_tools(estimate: u64, tool_tokens: u64, context_window: u64) -> bool {
@@ -423,19 +434,38 @@ pub(crate) struct AutoCompactTriggerInfo {
 }
 /// The "always fits" lossy summarization budget (~70% of window, minus tool definitions); shared by the ladder's Lossy step and the cold Lossy start.
 fn lossy_input_budget(context_window: u64, tool_tokens: u64) -> u64 {
-    let budget = (context_window.saturating_mul(7) / 10).saturating_sub(tool_tokens);
     if is_small_window(context_window) {
-        budget.min(fitted_input_budget(context_window, tool_tokens))
+        // Less than the fitted step sends, so stepping down makes room.
+        fitted_input_budget(context_window, tool_tokens).saturating_mul(3) / 4
     } else {
-        budget
+        (context_window.saturating_mul(7) / 10).saturating_sub(tool_tokens)
     }
 }
 /// Verbatim-fitted budget: leave room for the summary prompt plus tool-definition prefix.
+/// Budgets are in estimated tokens, four bytes each. Code and tool definitions come to about three, so a request
+/// estimated at 25k measured 32.6k and filled a 32k window: a small window is budgeted at three quarters.
 fn fitted_input_budget(context_window: u64, tool_tokens: u64) -> u64 {
-    context_window
-        .saturating_sub(summary_reserve_tokens(context_window))
-        .saturating_sub(tool_tokens)
+    let room = context_window.saturating_sub(summary_reserve_tokens(context_window));
+    let room = if is_small_window(context_window) {
+        room.saturating_mul(3) / 4
+    } else {
+        room
+    };
+    room.saturating_sub(tool_tokens)
 }
+/// The input ladder's last step.
+fn lossy_turns(
+    conversation: Vec<ConversationItem>,
+    context_window: u64,
+    tool_tokens: u64,
+) -> Vec<ConversationItem> {
+    xai_chat_state::compaction_utils::fit_conversation_for_summary(
+        xai_chat_state::compaction_utils::prepare_conversation_for_summarization(conversation),
+        lossy_input_budget(context_window, tool_tokens),
+    )
+}
+/// What an attempt that wrote no text is reported as.
+const EMPTY_SUMMARY_MSG: &str = "model returned empty response";
 /// Input ladder: verbatim, then verbatim fitted, then lossy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, strum::AsRefStr, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
@@ -1173,7 +1203,7 @@ impl SessionActor {
             self.session_info.id.clone(),
             sampling_config.clone(),
             self.inference_idle_timeout,
-            wall_clock_budget_secs,
+            summary_wall_clock_secs(wall_clock_budget_secs, context_window),
             self.compaction.tool_choice,
             cancel.clone(),
         );
@@ -1279,22 +1309,17 @@ impl SessionActor {
                                         summary_strips_reasoning,
                                     );
                                     let pruned = apply_turn_image_budget_and_prune(
-                                            &self.chat_state_handle,
-                                            verbatim,
-                                        )
-                                        .await;
+                                        &self.chat_state_handle,
+                                        verbatim,
+                                    )
+                                    .await;
                                     xai_chat_state::compaction_utils::fit_conversation_for_summary(
                                         pruned,
                                         fitted_input_budget(context_window, compaction_tool_tokens),
                                     )
                                 }
                                 CompactInputStage::Lossy => {
-                                    xai_chat_state::compaction_utils::fit_conversation_for_summary(
-                                        xai_chat_state::compaction_utils::prepare_conversation_for_summarization(
-                                            conv,
-                                        ),
-                                        lossy_input_budget(context_window, compaction_tool_tokens),
-                                    )
+                                    lossy_turns(conv, context_window, compaction_tool_tokens)
                                 }
                                 CompactInputStage::Verbatim => {
                                     unreachable!("ladder only steps forward")
@@ -1332,6 +1357,21 @@ impl SessionActor {
                         }
                         last_error = Some(acp::Error::internal_error().data(message));
                         break;
+                    }
+                    // A small window can be so full that the answer has no room: ask once more with less.
+                    if is_small_window(context_window)
+                        && input_stage != CompactInputStage::Lossy
+                        && message.contains(EMPTY_SUMMARY_MSG)
+                    {
+                        tracing::warn!(
+                            session_id = %self.session_info.id.0,
+                            context_window,
+                            "Compaction gave no summary in a small window; asking again with a shorter input"
+                        );
+                        let conv = self.chat_state_handle.get_conversation().await;
+                        request_turns = lossy_turns(conv, context_window, compaction_tool_tokens);
+                        input_stage = CompactInputStage::Lossy;
+                        continue;
                     }
                     last_failure_outcome = CompactionOutcome::Transient;
                     last_error = Some(acp::Error::internal_error().data(message));

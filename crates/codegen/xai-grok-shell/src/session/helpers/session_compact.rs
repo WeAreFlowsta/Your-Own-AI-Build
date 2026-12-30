@@ -550,6 +550,7 @@ pub(crate) async fn generate_session_compact(
             let mut stop_reason: Option<String> = None;
             let mut content = String::new();
             let mut last_progress_at = std::time::Instant::now();
+            let mut output_since: Option<std::time::Instant> = None;
             loop {
                 let idle_remaining = idle_timeout.saturating_sub(last_progress_at.elapsed());
                 let chunk_result = match next_stream_step(&mut stream, idle_remaining, cancel)
@@ -566,8 +567,11 @@ pub(crate) async fn generate_session_compact(
                         ));
                     }
                 };
+                // Counted from the first output: a model on the person's own computer can take minutes to read a full window.
                 // Wall-clock backstop (0 disables it): cut a runaway, including a reasoning spiral that token limits miss, and let it retry
-                if wall_clock_budget_secs > 0 && timing.elapsed_secs() >= wall_clock_budget_secs {
+                if wall_clock_budget_secs > 0
+                    && output_since.is_some_and(|t| t.elapsed().as_secs() >= wall_clock_budget_secs)
+                {
                     return Err(CompactFailure::Transient(
                         acp::Error::internal_error().data(format!(
                             "{COMPACT_FAILED_PREFIX}exceeded wall-clock budget {wall_clock_budget_secs}s (runaway generation)"
@@ -587,6 +591,7 @@ pub(crate) async fn generate_session_compact(
                                 || !delta.tool_calls.is_empty()
                             {
                                 last_progress_at = std::time::Instant::now();
+                                output_since.get_or_insert(last_progress_at);
                             }
                             if let Some(delta_content) = &choice.delta.content {
                                 timing.record_delta();

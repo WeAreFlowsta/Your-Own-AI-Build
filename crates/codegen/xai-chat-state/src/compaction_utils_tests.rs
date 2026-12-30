@@ -1170,6 +1170,14 @@ fn format_compact_summary_no_tags_passthrough() {
     assert_eq!(format_compact_summary(input), "Just plain text summary.");
 }
 #[test]
+fn format_compact_summary_keeps_only_the_last_of_leaked_drafts() {
+    let raw = "<summary>\n1. first draft\n</think>\n\n<summary>\n1. second draft\n</think>\n\n<summary>\n1. the answer";
+    assert_eq!(format_compact_summary(raw), "Summary:\n1. the answer");
+    // What follows is no summary: nothing is dropped.
+    let kept = format_compact_summary("<summary>\n1. the answer\n</think>\n\nShall I go on?");
+    assert!(kept.contains("the answer") && kept.contains("Shall I go on?"));
+}
+#[test]
 fn format_compact_summary_only_summary() {
     let input = "<summary>\n1. Request: Do something\n</summary>";
     let result = format_compact_summary(input);

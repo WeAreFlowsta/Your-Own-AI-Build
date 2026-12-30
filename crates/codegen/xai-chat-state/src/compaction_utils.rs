@@ -787,7 +787,7 @@ impl CompactionStateContext {
 /// Leading scratchpad is stripped; control tokens echoed in the body are neutralized
 /// so they cannot prime the next turn to re-emit a `<summary>` block.
 pub fn format_compact_summary(summary: &str) -> String {
-    let mut result = summary.to_string();
+    let mut result = after_leaked_thinking(summary);
     while let Some(start) = result.find("<analysis>") {
         let is_leading = match result.find("<summary>") {
             Some(sp) => {
@@ -849,6 +849,22 @@ pub fn format_compact_summary(summary: &str) -> String {
         result = result.replace("\n\n\n", "\n\n");
     }
     result.trim().to_string()
+}
+/// A thinking model can write its drafts into the answer, each ended by a lone `</think>`: only the last summary is the answer.
+/// Without this every draft stays in the session and takes the room the summary was made to free.
+fn after_leaked_thinking(raw: &str) -> String {
+    let Some((_, last)) = raw.rsplit_once("</think>") else {
+        return raw.to_string();
+    };
+    let last = last.trim();
+    if !last.starts_with("<summary>") {
+        return raw.to_string();
+    }
+    if last.contains("</summary>") {
+        last.to_string()
+    } else {
+        format!("{last}\n</summary>")
+    }
 }
 /// Peel leading drafting scratchpad off an extracted `<summary>` block.
 /// A markdown "**Analysis**" header has no opening tag; drop through the last `</analysis>`.
