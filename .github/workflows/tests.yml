@@ -81,7 +81,7 @@ jobs:
       - name: Summarizing a full session
         run: |
           cargo test --locked -p xai-chat-state --lib -- compaction
-          cargo test --locked -p xai-grok-shell --lib -- verbatim_input_tests prepared_compaction_history full_replace_compaction session_compact two_pass
+          cargo test --locked -p xai-grok-shell --lib -- verbatim_input_tests prepared_compaction_history full_replace_compaction session_compact two_pass length_salvage transient_retry
 
   audit:
     name: Dependency advisories

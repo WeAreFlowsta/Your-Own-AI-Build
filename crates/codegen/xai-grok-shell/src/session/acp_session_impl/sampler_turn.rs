@@ -44,6 +44,8 @@ pub(crate) struct TransientRetryState {
     /// First transient failure of the current recovery episode (`None` until one happens; cleared on success).
     pub(crate) episode_start: Option<tokio::time::Instant>,
     pub(crate) enabled: bool,
+    /// Whether a reply cut by the end of a small window may be asked for again.
+    pub(crate) cut_reply_retry: bool,
 }
 
 /// Ceiling shown to the user (`Retrying (N/M)`): attempts used this step plus whatever further attempts both remaining budgets allow.
@@ -1295,6 +1297,16 @@ impl SessionActor {
             }
         }
 
+        // A reply that ran into the end of a small window: too long, not wrong.
+        // The error carries no window, so the arm above never sees it.
+        if !mid_salvage_continuation
+            && transient.cut_reply_retry
+            && error.kind == SamplingErrorKind::MaxTokensTruncation
+            && let Some(context_window) = self.small_window().await
+        {
+            return Ok(SamplerFailureRecovery::CutReply { context_window });
+        }
+
         // Telemetry and notification for terminal failures
         // The drainer already recorded `record_error_typed` from the `SamplingEvent::Failed` event
         // Here we send the `RetryState::Failed` notification, which the drainer intentionally skips because it would fire mid-retry
@@ -1947,6 +1959,9 @@ impl SessionActor {
         {
             SamplerFailureRecovery::CompactAndResubmit => {
                 Ok(SamplerTurnOutcome::CompactAndResubmit)
+            }
+            SamplerFailureRecovery::CutReply { context_window } => {
+                Ok(SamplerTurnOutcome::CutReply { context_window })
             }
             SamplerFailureRecovery::RefreshAuthAndResubmit { credential, store } => {
                 Ok(SamplerTurnOutcome::RefreshAuthAndResubmit { credential, store })

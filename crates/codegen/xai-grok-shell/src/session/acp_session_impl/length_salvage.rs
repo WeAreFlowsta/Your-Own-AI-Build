@@ -1,6 +1,9 @@
 //! Length-salvage policy: budget resolution, the continue reminder, and the per-turn continue/exhaust state machine.
 
 use super::*;
+use crate::extensions::notification::SessionUpdate as XaiSessionUpdate;
+use crate::session::helpers::session_compact::is_small_window;
+use xai_grok_sampling_types::ToolCall;
 
 /// Matches the agent implementation's `MAX_RETRY_ITERATIONS`.
 const CURSOR_LENGTH_CONTINUE_BUDGET: u32 = 5;
@@ -33,7 +36,106 @@ pub(super) fn resolve_length_salvage_budget(
     remote
 }
 
+/// How many replies in a row may run into the end of a small window before the turn fails.
+/// The first gets room and advice, the second the advice again.
+pub(crate) const CUT_REPLY_RETRIES: u32 = 2;
+
+/// How many in one prompt, so a model that never keeps its replies short comes to an end.
+pub(crate) const CUT_REPLIES_PER_PROMPT: u32 = 8;
+
+/// Condensing before the next try gives room back only when this much of the window is taken.
+/// Under it, the window holds little more than the instructions and the tools.
+const CUT_REPLY_CONDENSE_PERCENT: u64 = 70;
+
+/// The reply took the last of a small window: its tokens and the prompt's fill it.
+/// The engine stops within a token or two of the end; a twentieth leaves room for a count that differs a little.
+pub(super) fn ran_into_the_end(total_tokens: u64, context_window: u64) -> bool {
+    is_small_window(context_window) && total_tokens >= context_window - context_window / 20
+}
+
+/// A tool call that stops in the middle of its arguments.
+/// Chat Completions reports it as a finished one (`ToolCalls`), whatever ended the reply.
+pub(super) fn has_cut_tool_call(tool_calls: &[ToolCall]) -> bool {
+    tool_calls.iter().any(|call| {
+        !call.arguments.trim().is_empty()
+            && serde_json::from_str::<serde::de::IgnoredAny>(&call.arguments)
+                .is_err_and(|e| e.is_eof())
+    })
+}
+
+/// What the model is told in place of its cut reply.
+/// Told only that its JSON is broken, a model writes the same long file again, with less room each time.
+pub(super) fn cut_reply_reminder(room_tokens: u64) -> String {
+    // Half the room for one call, at about 12 tokens a line.
+    let lines = (room_tokens / 24).clamp(30, 200) / 10 * 10;
+    format!(
+        "Your last reply was cut off because it was too long for the room left, and none of it was kept. \
+         Nothing it wrote or called was carried out. Keep your thinking short and send less at once. \
+         To write a long file, write the first {lines} lines or fewer, then add the rest with further edits, \
+         at most {lines} lines in each. Do not send the whole file in one call."
+    )
+}
+
 impl SessionActor {
+    /// The context window, when it is a small one.
+    pub(super) async fn small_window(&self) -> Option<u64> {
+        let config = self.chat_state_handle.get_sampling_config().await?;
+        let window = config.context_window.get();
+        is_small_window(window).then_some(window)
+    }
+
+    /// Get ready to ask again after a reply that ran into the end of a small window: say so, give room back when there is any to give, and tell the model to send less.
+    pub(super) async fn make_room_after_cut_reply(
+        self: &Arc<Self>,
+        attempt: u32,
+        context_window: u64,
+    ) -> Result<(), acp::Error> {
+        let taken = self.chat_state_handle.get_estimated_total_tokens().await;
+        xai_grok_telemetry::unified_log::info(
+            "shell.turn.cut_reply",
+            Some(self.session_info.id.0.as_ref()),
+            Some(serde_json::json!({
+                "attempt": attempt,
+                "max_attempts": CUT_REPLY_RETRIES,
+                "tokens_taken": taken,
+                "context_window": context_window,
+            })),
+        );
+        self.send_xai_notification(XaiSessionUpdate::RetryState(
+            crate::extensions::notification::RetryState::Retrying {
+                attempt,
+                max_retries: CUT_REPLY_RETRIES,
+                reason: "The reply was too long for the room left".to_string(),
+                error_type: Some(
+                    xai_grok_sampler::SamplingErrorKind::MaxTokensTruncation
+                        .as_ref()
+                        .to_string(),
+                ),
+            },
+        ))
+        .await;
+        if taken * 100 >= context_window * CUT_REPLY_CONDENSE_PERCENT
+            && !self.compaction.is_suppressed()
+        {
+            let trigger_info = compaction::AutoCompactTriggerInfo {
+                tokens_used: taken,
+                context_window,
+                percentage: xai_token_estimation::usage_percentage_u8(taken, context_window),
+                reason_override: None,
+            };
+            if let Err(e) = self.run_compact_only(trigger_info, false).await {
+                if Self::is_auth_compact_error(&e) {
+                    return Err(self.surface_compact_auth_failure(e).await);
+                }
+                // The advice alone can still be enough.
+                tracing::warn!(error = %e, "condensing after a cut reply failed");
+            }
+        }
+        let taken = self.chat_state_handle.get_estimated_total_tokens().await;
+        self.push_system_reminder(&cut_reply_reminder(context_window.saturating_sub(taken)));
+        Ok(())
+    }
+
     /// `Some(budget)` salvages Length truncations (partial commit and bounded continues); `None` hard-fails.
     /// Always on when [`SessionActor::is_cursor_agent`]; otherwise the `GROK_LENGTH_SALVAGE` env var (debug override), then the `length_salvage_budget` remote setting.
     pub(super) fn length_salvage_budget(&self) -> Option<u32> {
@@ -154,6 +256,50 @@ impl LengthSalvage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn call(arguments: &str) -> ToolCall {
+        ToolCall {
+            id: std::sync::Arc::<str>::from("call"),
+            name: "write".to_string(),
+            arguments: std::sync::Arc::<str>::from(arguments),
+        }
+    }
+
+    #[test]
+    fn only_a_reply_that_filled_a_small_window_ran_into_its_end() {
+        assert!(ran_into_the_end(16_383, 16_384));
+        assert!(ran_into_the_end(32_000, 32_768));
+        assert!(
+            !ran_into_the_end(13_900, 16_384),
+            "a cap well before the end"
+        );
+        assert!(
+            !ran_into_the_end(131_072, 131_072),
+            "large windows are left as they were"
+        );
+    }
+
+    #[test]
+    fn a_tool_call_that_stops_in_the_middle_is_a_cut_one() {
+        assert!(has_cut_tool_call(&[
+            call("{}"),
+            call("{\"path\": \"a.py\", \"content\": \"def f(")
+        ]));
+        assert!(!has_cut_tool_call(&[
+            call("{\"path\": \"a.py\"}"),
+            call("")
+        ]));
+        // Two objects in one call, or a slip in the middle: broken, not cut.
+        assert!(!has_cut_tool_call(&[call("{\"a\": 1}{\"a\": 2}")]));
+        assert!(!has_cut_tool_call(&[call("{\"a\": oops}")]));
+    }
+
+    #[test]
+    fn the_advice_fits_the_room() {
+        assert!(cut_reply_reminder(0).contains("first 30 lines"));
+        assert!(cut_reply_reminder(2_450).contains("first 100 lines"));
+        assert!(cut_reply_reminder(60_000).contains("first 200 lines"));
+    }
 
     #[test]
     fn cursor_agent_always_gets_the_cursor_budget() {

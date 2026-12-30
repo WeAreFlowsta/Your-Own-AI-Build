@@ -2707,6 +2707,8 @@ impl SessionActor {
         let mut identical_tool_calls = IdenticalToolCallRun::default();
         let mut todo_gate_fires: u32 = 0;
         let mut length_salvage_streak = LengthSalvageStreak::default();
+        let mut cut_replies: u32 = 0;
+        let mut cut_replies_in_prompt: u32 = 0;
         let mut auth_retry_schedule = AuthRetrySchedule::new();
         let mut rate_limit_waits = self.rate_limit_wait_budget(
             sampling_config
@@ -3056,6 +3058,9 @@ impl SessionActor {
                         prompt_attempts: self.transient_retries_prompt_total.get(),
                         episode_start: self.transient_episode_start.get(),
                         enabled: transient_retry_enabled,
+                        cut_reply_retry: cut_replies < super::length_salvage::CUT_REPLY_RETRIES
+                            && cut_replies_in_prompt
+                                < super::length_salvage::CUT_REPLIES_PER_PROMPT,
                     },
                     salvage.awaiting_continuation(),
                     turn_parked,
@@ -3170,6 +3175,18 @@ impl SessionActor {
                     auth_retry_schedule.reset_on_success();
                     transient_retry_attempts = 0;
                     turn_phases.record_sampling_retries(1);
+                    continue;
+                }
+                Ok(SamplerTurnOutcome::CutReply { context_window }) => {
+                    auth_retry_schedule.reset_on_success();
+                    transient_retry_attempts = 0;
+                    cut_replies += 1;
+                    cut_replies_in_prompt += 1;
+                    self.make_room_after_cut_reply(cut_replies, context_window)
+                        .await?;
+                    turn_phases.record_sampling_retries(1);
+                    self.turn_phases.discard_uncommitted_first_token();
+                    self.turn_phases.discard_uncommitted_first_meaningful();
                     continue;
                 }
                 Ok(SamplerTurnOutcome::RefreshAuthAndResubmit { credential, store }) => {
@@ -3466,6 +3483,35 @@ impl SessionActor {
                 self.turn_phases.discard_uncommitted_first_meaningful();
                 continue;
             }
+            // The end of a small window can fall inside a tool call, which then arrives as a finished one with half its arguments.
+            // Passed on, it comes back to the model as broken JSON to fix, and the same long file is written again with less room.
+            if let Some(usage) = response.usage.as_ref()
+                && super::length_salvage::has_cut_tool_call(&tool_calls)
+                && let Some(context_window) = self.small_window().await
+                && super::length_salvage::ran_into_the_end(
+                    u64::from(usage.total_tokens),
+                    context_window,
+                )
+            {
+                if cut_replies >= super::length_salvage::CUT_REPLY_RETRIES
+                    || cut_replies_in_prompt >= super::length_salvage::CUT_REPLIES_PER_PROMPT
+                {
+                    self.tool_context.fail_task_output_usage_closed();
+                    return Err(self.fail_turn_length_salvage_exhausted().await);
+                }
+                cut_replies += 1;
+                cut_replies_in_prompt += 1;
+                // The reply is not kept, so neither is the room it took.
+                self.chat_state_handle
+                    .record_token_usage(u64::from(usage.prompt_tokens));
+                self.make_room_after_cut_reply(cut_replies, context_window)
+                    .await?;
+                turn_phases.record_sampling_retries(1);
+                self.turn_phases.discard_uncommitted_first_token();
+                self.turn_phases.discard_uncommitted_first_meaningful();
+                continue;
+            }
+            cut_replies = 0;
             metrics_drop_guard.record_model_response(tool_calls.len());
             if !tool_calls.is_empty() {
                 self.record_turn_first_token(None);

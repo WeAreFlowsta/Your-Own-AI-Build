@@ -259,6 +259,147 @@ fn default_agent_gate_off_hard_fails_on_length() {
         });
     });
 }
+/// Distinctive fragment of what the model is told after a reply that ran into the end of a small window.
+const CUT_MARKER: &str = "too long for the room left";
+/// A `write` call that stops in the middle of its arguments, in a reply that filled the window.
+fn cut_write_sse(total_tokens: u32) -> ScriptedResponse {
+    let chunk = |delta: serde_json::Value, finish: Option<&str>, usage: serde_json::Value| {
+        SseEvent::data(
+            serde_json::json!({
+                "id": "chatcmpl-cut",
+                "object": "chat.completion.chunk",
+                "created": 1234567890,
+                "model": "test",
+                "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }],
+                "usage": usage
+            })
+            .to_string(),
+        )
+    };
+    ScriptedResponse::sse(vec![
+        chunk(
+            serde_json::json!({
+                "role": "assistant",
+                "tool_calls": [{
+                    "index": 0, "id": "call_cut", "type": "function",
+                    "function": { "name": "write", "arguments": "{\"path\": \"backup.py\", \"content\": \"import half_a_file" }
+                }]
+            }),
+            None,
+            serde_json::Value::Null,
+        ),
+        chunk(
+            serde_json::json!({}),
+            Some("length"),
+            serde_json::json!({
+                "prompt_tokens": 9_000, "completion_tokens": total_tokens - 9_000, "total_tokens": total_tokens
+            }),
+        ),
+        SseEvent::data("[DONE]".to_string()),
+    ])
+}
+async fn conversation_text(actor: &Arc<SessionActor>) -> String {
+    let conv = actor.chat_state_handle.get_conversation().await;
+    conv.iter()
+        .map(|i| format!("{i:?}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+/// In a small window a reply cut by its end is asked for again, shorter; the half that came is not kept.
+#[test]
+fn a_reply_that_fills_a_small_window_is_asked_for_again() {
+    block_on_session(|| {
+        current_thread_local(async {
+            let server = MockInferenceServer::start().await.expect("mock server");
+            server.enqueue_response("/v1/chat/completions", length_sse("one, two, three,"));
+            server.enqueue_response("/v1/chat/completions", stop_sse("the short answer"));
+            let actor = salvage_test_actor_with_context(&server, 0, 16_384).await;
+            run_prompt(&actor, "cut-text")
+                .await
+                .expect("the turn goes on after a cut reply");
+            assert_eq!(server.request_count_for("/v1/chat/completions"), 2);
+            let text = conversation_text(&actor).await;
+            assert!(text.contains(CUT_MARKER), "the model is told: {text}");
+            assert!(text.contains("the short answer"), "{text}");
+            assert!(
+                !text.contains("one, two, three"),
+                "the half is not kept: {text}"
+            );
+        });
+    });
+}
+/// The same when the end falls inside a tool call, which Chat Completions reports as a finished one.
+#[test]
+fn a_file_write_cut_in_half_is_not_called_broken_json() {
+    block_on_session(|| {
+        current_thread_local(async {
+            let server = MockInferenceServer::start().await.expect("mock server");
+            server.enqueue_response("/v1/chat/completions", cut_write_sse(16_383));
+            server.enqueue_response("/v1/chat/completions", stop_sse("done in parts"));
+            let actor = salvage_test_actor_with_context(&server, 0, 16_384).await;
+            run_prompt(&actor, "cut-write")
+                .await
+                .expect("the turn goes on after a cut file write");
+            assert_eq!(
+                server.request_count_for("/v1/chat/completions"),
+                2,
+                "nothing to condense at 9,000 of 16,384, so no summary is asked for"
+            );
+            let text = conversation_text(&actor).await;
+            assert!(text.contains(CUT_MARKER), "{text}");
+            assert!(
+                !text.contains("half_a_file"),
+                "the half is not kept: {text}"
+            );
+            assert!(!text.contains("invalid JSON"), "{text}");
+        });
+    });
+}
+/// A model that never keeps its reply short comes to an end, with the error that says why.
+#[test]
+fn a_reply_cut_three_times_in_a_row_fails_the_turn() {
+    block_on_session(|| {
+        current_thread_local(async {
+            for cut_in_a_tool_call in [false, true] {
+                let server = MockInferenceServer::start().await.expect("mock server");
+                for _ in 0..4 {
+                    let reply = if cut_in_a_tool_call {
+                        cut_write_sse(16_383)
+                    } else {
+                        length_sse("one, two, three,")
+                    };
+                    server.enqueue_response("/v1/chat/completions", reply);
+                }
+                let actor = salvage_test_actor_with_context(&server, 0, 16_384).await;
+                let err = run_prompt(&actor, "cut-always")
+                    .await
+                    .expect_err("a third cut reply fails the turn");
+                assert!(
+                    crate::sampling::error::is_max_tokens_turn_error(&err),
+                    "{err:?}"
+                );
+                assert_eq!(server.request_count_for("/v1/chat/completions"), 3);
+            }
+        });
+    });
+}
+/// A large window keeps what it had: a cut call comes back as arguments that do not parse.
+#[test]
+fn a_cut_tool_call_in_a_large_window_is_left_as_it_was() {
+    block_on_session(|| {
+        current_thread_local(async {
+            let server = MockInferenceServer::start().await.expect("mock server");
+            server.enqueue_response("/v1/chat/completions", cut_write_sse(16_383));
+            server.enqueue_response("/v1/chat/completions", stop_sse("all right"));
+            let actor = salvage_test_actor(&server).await;
+            run_prompt(&actor, "cut-large")
+                .await
+                .expect("the turn ends");
+            let text = conversation_text(&actor).await;
+            assert!(!text.contains(CUT_MARKER), "{text}");
+        });
+    });
+}
 /// Terminal error whose metadata reports a tiny context window.
 /// The overflow heuristic compares the token estimate to that window, so it fires for any nonempty history.
 fn error_with_tiny_window(

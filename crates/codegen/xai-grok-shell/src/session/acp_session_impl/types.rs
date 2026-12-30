@@ -42,6 +42,11 @@ pub(crate) enum SamplerFailureRecovery {
     /// Compaction ran.
     /// The turn loop should rebuild the request from the compacted conversation and resubmit.
     CompactAndResubmit,
+    /// The reply ran into the end of a small window and none of it can be used.
+    /// The turn loop makes room and asks for a shorter one.
+    CutReply {
+        context_window: u64,
+    },
     /// Resubmit through the auth-retry schedule: recovery succeeded, or the parked
     /// credential-less case. `credential` is the rejected request's wire provenance;
     /// credential-less sends are never charged against the per-incident budget.
@@ -66,6 +71,10 @@ pub(crate) enum SamplerTurnOutcome {
         Box<xai_grok_sampler::InferenceLatencyStats>,
     ),
     CompactAndResubmit,
+    /// Mirrors [`SamplerFailureRecovery::CutReply`].
+    CutReply {
+        context_window: u64,
+    },
     /// Retry through the auth-retry schedule. Mirrors
     /// [`SamplerFailureRecovery::RefreshAuthAndResubmit`].
     RefreshAuthAndResubmit {
