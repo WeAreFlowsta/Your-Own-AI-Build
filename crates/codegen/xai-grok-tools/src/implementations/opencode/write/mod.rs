@@ -34,6 +34,42 @@ pub struct WriteInput {
     pub content: String,
 }
 
+// ─── A long file started again ───────────────────────────────────────
+
+/// A write that would drop at least this many lines from the end of a file is looked at.
+const LOST_LINES_MIN: usize = 20;
+
+/// Why this write is refused: it holds only the first lines of the file that is there, and would delete the rest.
+///
+/// A model that writes a long file in parts can lose track of what it has written, most of all after its session was condensed.
+/// It then starts at the top again and replaces the parts that were done with a shorter first one.
+/// Shortening a file on purpose is still possible with an edit.
+fn starts_the_file_again(old: &str, new: &str) -> Option<String> {
+    let filled = |text: &str| -> Vec<String> {
+        text.lines()
+            .map(|line| line.trim_end().to_string())
+            .filter(|line| !line.is_empty())
+            .collect()
+    };
+    let (there, sent) = (filled(old), filled(new));
+    if sent.is_empty() || there.len() < sent.len() + LOST_LINES_MIN {
+        return None;
+    }
+    // The last line sent can be half a line.
+    let (last, whole) = sent.split_last()?;
+    if whole != &there[..whole.len()] || !there[whole.len()].starts_with(last.as_str()) {
+        return None;
+    }
+    let lines = old.lines().count();
+    let end: String = there.last()?.chars().take(200).collect();
+    Some(format!(
+        "Not written, and nothing was changed: the file already has these lines and {} more after them, which this would delete. \
+         It has {lines} lines and ends with:\n{end}\n\
+         Keep it and add only what is missing after that line, with an edit. To shorten the file on purpose, use an edit too.",
+        there.len() - sent.len()
+    ))
+}
+
 // ─── Tool ────────────────────────────────────────────────────────────
 
 /// OpenCode write tool — writes entire file contents to disk.
@@ -139,6 +175,13 @@ impl xai_tool_runtime::Tool for WriteTool {
                 return Ok(SearchReplaceOutput::InvalidInput(error));
             }
         };
+
+        if !is_memory_write
+            && let Some(old) = old_content.as_deref()
+            && let Some(why) = starts_the_file_again(old, &input.content)
+        {
+            return Ok(SearchReplaceOutput::InvalidInput(why));
+        }
 
         // ── Create parent directories if needed ──────────────────
         if !is_memory_write
@@ -296,6 +339,65 @@ mod tests {
         }
         let content = std::fs::read_to_string(&file_path).unwrap();
         assert_eq!(content, "new content\n");
+    }
+
+    // ── A long file started again ───────────────────────────────
+
+    fn items(range: std::ops::RangeInclusive<usize>) -> String {
+        let mut text = String::from("ITEMS = {}\n\n");
+        for n in range {
+            text.push_str(&format!("ITEMS[\"item_{n:03}\"] = {n}\n"));
+        }
+        text
+    }
+
+    #[test]
+    fn a_shorter_copy_of_the_start_is_a_file_started_again() {
+        let there = items(1..=70);
+        let why = starts_the_file_again(&there, &items(1..=30)).expect("30 of 70 lines");
+        assert!(why.contains("40 more after them"), "{why}");
+        assert!(why.contains("ITEMS[\"item_070\"] = 70"), "{why}");
+        // Blank lines and line ends do not hide it, and neither does a last line cut in half.
+        let crlf = items(1..=10).replace("\n\n", "\n").replace('\n', "\r\n");
+        assert!(starts_the_file_again(&there, &crlf).is_some());
+        assert!(starts_the_file_again(&there, items(1..=30).trim_end_matches(" = 30\n")).is_some());
+    }
+
+    #[test]
+    fn other_writes_are_left_alone() {
+        let there = items(1..=70);
+        // The whole file with more, the same, or a few lines less.
+        assert!(starts_the_file_again(&there, &items(1..=130)).is_none());
+        assert!(starts_the_file_again(&there, &there).is_none());
+        assert!(starts_the_file_again(&there, &items(1..=60)).is_none());
+        // A shorter file that says something else, and an emptied one.
+        assert!(starts_the_file_again(&there, "ITEMS = load()\n").is_none());
+        assert!(starts_the_file_again(&there, &items(2..=20)).is_none());
+        assert!(starts_the_file_again(&there, "").is_none());
+        assert!(starts_the_file_again("", &there).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_file_started_again_keeps_its_lines() {
+        let tmp = TempDir::new().unwrap();
+        let file_path = tmp.path().join("catalog.py");
+        std::fs::write(&file_path, items(1..=70)).unwrap();
+        let input = WriteInput {
+            file_path: file_path.to_string_lossy().into_owned(),
+            content: items(1..=10),
+        };
+        let result = xai_tool_runtime::Tool::run(
+            &WriteTool,
+            test_ctx(test_resources(tmp.path()).into_shared()),
+            input,
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(&result, SearchReplaceOutput::InvalidInput(why) if why.starts_with("Not written")),
+            "{result:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&file_path).unwrap(), items(1..=70));
     }
 
     // ── Creates parent directories ──────────────────────────────
