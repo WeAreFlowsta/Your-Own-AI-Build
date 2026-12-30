@@ -164,6 +164,8 @@ pub(crate) struct CompactionConfig {
     /// Auto-compaction suppression state (`SUPPRESS_*`) after a deterministic failure; the gates early-return unless `SUPPRESS_NONE`.
     /// Manual `/compact` ignores it.
     pub auto_compact_suppressed: AtomicU8,
+    /// A reply ran into the end of a small window in this session, so the advice to write in parts is repeated after condensing.
+    pub reply_was_cut: AtomicBool,
     /// Locks the context window when `GROK_DEBUG_CONTEXT_WINDOW` is set.
     pub context_window_override: Option<std::num::NonZeroU64>,
     /// Shared with `SessionHandle::context_window_selection`.

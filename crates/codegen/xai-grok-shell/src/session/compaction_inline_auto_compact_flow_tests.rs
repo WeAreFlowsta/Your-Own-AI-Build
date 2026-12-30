@@ -1472,6 +1472,53 @@ async fn compaction_rearms_failed_server_announcements() {
         })
         .await;
 }
+/// After a reply was cut in a small window, condensing repeats how to write a long file; otherwise the next try sends all of it at once again.
+#[tokio::test(flavor = "current_thread")]
+async fn condensing_repeats_the_advice_to_write_in_parts() {
+    const ADVICE: &str = "Write a long file in parts";
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            for (cut, context_window, expected) in [
+                (true, 16_384, true),
+                (false, 16_384, false),
+                (true, 200_000, false),
+            ] {
+                let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
+                let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
+                let actor = Arc::new(
+                    create_test_actor(9_000, context_window, 85, gateway_tx, persistence_tx).await,
+                );
+                let _server =
+                    route_compaction_to_mock_server(&actor, "Summary of prior work. ".repeat(30))
+                        .await;
+                let filler = "x".repeat(8_000);
+                actor.chat_state_handle.replace_conversation(vec![
+                    ConversationItem::system("sys"),
+                    ConversationItem::user(format!("u0 {filler}")),
+                    ConversationItem::assistant(format!("a0 {filler}")),
+                    ConversationItem::user("final query"),
+                ]);
+                actor
+                    .compaction
+                    .reply_was_cut
+                    .store(cut, std::sync::atomic::Ordering::Relaxed);
+                let result = actor.run_compact().await;
+                assert!(result.is_ok(), "compaction should succeed: {result:?}");
+                let conversation = actor.chat_state_handle.get_conversation().await;
+                let told = conversation
+                    .iter()
+                    .filter(|item| format!("{item:?}").contains(ADVICE))
+                    .count();
+                assert_eq!(
+                    told,
+                    usize::from(expected),
+                    "cut {cut}, window {context_window}"
+                );
+            }
+        })
+        .await;
+}
 /// The re-added last query keeps the image parts and `<image_files>` block of the turn it came from,
 /// both in the live conversation and in the persisted compaction checkpoint.
 #[tokio::test(flavor = "current_thread")]

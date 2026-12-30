@@ -63,16 +63,27 @@ pub(super) fn has_cut_tool_call(tool_calls: &[ToolCall]) -> bool {
     })
 }
 
-/// What the model is told in place of its cut reply.
-/// Told only that its JSON is broken, a model writes the same long file again, with less room each time.
-pub(super) fn cut_reply_reminder(room_tokens: u64) -> String {
+/// How to write a long file with this much room left.
+/// It speaks of the file that is there first: told only to "write the first lines", a model starts a half-written file again and loses what it had.
+pub(super) fn parts_advice(room_tokens: u64) -> String {
     // Half the room for one call, at about 40 tokens a line: a line of code with a comment takes that many.
     let lines = (room_tokens / 80).clamp(20, 100) / 10 * 10;
     format!(
+        "Write a long file in parts of {lines} lines or fewer, one part in each call. \
+         If the file is already there, keep what is in it: read its last lines and add only what is missing with an edit. \
+         Writing the file again replaces everything in it. \
+         If it is not there yet, write the first part, then add each next part with an edit."
+    )
+}
+
+/// What the model is told in place of its cut reply.
+/// Told only that its JSON is broken, a model writes the same long file again, with less room each time.
+pub(super) fn cut_reply_reminder(room_tokens: u64) -> String {
+    format!(
         "Your last reply was cut off because it was too long for the room left, and none of it was kept. \
-         Nothing it wrote or called was carried out. Keep your thinking short and send less at once. \
-         To write a long file, write the first {lines} lines or fewer, then add the rest with further edits, \
-         at most {lines} lines in each. Do not send the whole file in one call."
+         Nothing it wrote or called was carried out; what earlier calls did is still there. \
+         Keep your thinking short and send less at once. {}",
+        parts_advice(room_tokens)
     )
 }
 
@@ -114,6 +125,10 @@ impl SessionActor {
             },
         ))
         .await;
+        // This says it below, with the reason.
+        self.compaction
+            .reply_was_cut
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         if taken * 100 >= context_window * CUT_REPLY_CONDENSE_PERCENT
             && !self.compaction.is_suppressed()
         {
@@ -133,7 +148,25 @@ impl SessionActor {
         }
         let taken = self.chat_state_handle.get_estimated_total_tokens().await;
         self.push_system_reminder(&cut_reply_reminder(context_window.saturating_sub(taken)));
+        self.compaction
+            .reply_was_cut
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Condensing drops what the model was told after a cut reply, and it then sends the whole file at once again: say it again.
+    pub(crate) async fn repeat_parts_advice_after_condensing(&self) {
+        if !self
+            .compaction
+            .reply_was_cut
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
+        if let Some(window) = self.small_window().await {
+            let taken = self.chat_state_handle.get_estimated_total_tokens().await;
+            self.push_system_reminder(&parts_advice(window.saturating_sub(taken)));
+        }
     }
 
     /// `Some(budget)` salvages Length truncations (partial commit and bounded continues); `None` hard-fails.
@@ -296,9 +329,9 @@ mod tests {
 
     #[test]
     fn the_advice_fits_the_room() {
-        assert!(cut_reply_reminder(0).contains("first 20 lines"));
-        assert!(cut_reply_reminder(4_900).contains("first 60 lines"));
-        assert!(cut_reply_reminder(60_000).contains("first 100 lines"));
+        assert!(cut_reply_reminder(0).contains("parts of 20 lines"));
+        assert!(cut_reply_reminder(4_900).contains("parts of 60 lines"));
+        assert!(cut_reply_reminder(60_000).contains("parts of 100 lines"));
     }
 
     #[test]

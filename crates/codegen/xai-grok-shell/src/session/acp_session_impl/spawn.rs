@@ -1858,6 +1858,7 @@ pub(crate) async fn spawn_session_actor(
             context_window_selection: context_window_selection.clone(),
             count: std::sync::atomic::AtomicU64::new(0),
             auto_compact_suppressed: std::sync::atomic::AtomicU8::new(0),
+            reply_was_cut: std::sync::atomic::AtomicBool::new(false),
             previous_model: std::cell::Cell::new(None),
             compaction_mode,
             verbatim_input: compaction_verbatim_input,
