@@ -1,7 +1,7 @@
 use super::{
-    CompactInputStage, SUMMARY_BUDGET_RESERVE_TOKENS, fitted_input_budget, lossy_input_budget,
-    start_verbatim_compact_turns, summarize_without_tools, summary_reserve_tokens,
-    summary_wall_clock_secs,
+    CompactInputStage, SUMMARY_BUDGET_RESERVE_TOKENS, earlier_queries_tokens, fitted_input_budget,
+    lossy_input_budget, start_verbatim_compact_turns, summarize_without_tools,
+    summary_reserve_tokens, summary_wall_clock_secs,
 };
 use xai_chat_state::estimate_conversation_tokens;
 use xai_grok_sampling_types::ConversationItem;
