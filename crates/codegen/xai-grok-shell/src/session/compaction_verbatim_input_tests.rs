@@ -1,6 +1,6 @@
 use super::{
-    CompactInputStage, SUMMARY_BUDGET_RESERVE_TOKENS, fitted_input_budget,
-    start_verbatim_compact_turns,
+    CompactInputStage, SUMMARY_BUDGET_RESERVE_TOKENS, fitted_input_budget, lossy_input_budget,
+    start_verbatim_compact_turns, summarize_without_tools,
 };
 use xai_chat_state::estimate_conversation_tokens;
 use xai_grok_sampling_types::ConversationItem;
@@ -40,4 +40,84 @@ fn start_verbatim_fits_when_estimate_exceeds_budget() {
     let (out, stage) = start_verbatim_compact_turns(turns, 0, window);
     assert_eq!(stage, CompactInputStage::VerbatimFitted);
     assert!(estimate_conversation_tokens(&out) <= budget);
+}
+
+/// The sizes of a real project session: system message about 2,300 tokens, tool definitions about 5,800.
+const SYSTEM_CHARS: usize = 9_000;
+const TOOL_TOKENS: u64 = 5_800;
+
+#[test]
+fn a_small_window_leaves_room_for_the_conversation() {
+    for window in [12_288, 16_384, 32_768, 65_536] {
+        let room = fitted_input_budget(window, 0).saturating_sub(SYSTEM_CHARS as u64 / 4);
+        assert!(
+            room > window / 4,
+            "{window}: {room} tokens for the conversation"
+        );
+        assert!(lossy_input_budget(window, 0) <= fitted_input_budget(window, 0));
+    }
+    // Larger windows are as they were.
+    assert_eq!(lossy_input_budget(200_000, 10_000), 130_000);
+}
+
+#[test]
+fn tool_definitions_give_way_only_when_a_small_window_cannot_hold_both() {
+    assert!(summarize_without_tools(8_000, TOOL_TOKENS, 16_384));
+    assert!(!summarize_without_tools(3_000, TOOL_TOKENS, 16_384));
+    assert!(!summarize_without_tools(900_000, TOOL_TOKENS, 200_000));
+}
+
+/// One large read takes a 16k and a 32k session over the line: the summarizer must still see what was asked and what was read.
+#[test]
+fn a_full_small_window_is_summarized_from_what_was_said() {
+    use xai_grok_sampling_types::ToolCall;
+    for (window, read_chars) in [(16_384u64, 21_000usize), (32_768, 76_000)] {
+        let turns = vec![
+            ConversationItem::system("s".repeat(SYSTEM_CHARS)),
+            ConversationItem::user(
+                "<user_query>\nonly the backup, no source changes\n</user_query>",
+            ),
+            ConversationItem::assistant_tool_calls(vec![ToolCall {
+                id: "c1".into(),
+                name: "read_file".to_string(),
+                arguments: "{}".into(),
+            }]),
+            ConversationItem::tool_result("c1", "r".repeat(read_chars)),
+        ];
+        assert!(summarize_without_tools(
+            estimate_conversation_tokens(&turns),
+            TOOL_TOKENS,
+            window
+        ));
+        let (out, _) = start_verbatim_compact_turns(turns, 0, window);
+        assert!(
+            out.iter()
+                .any(|i| i.text_content().contains("only the backup")),
+            "{window}: the request is in it"
+        );
+        let read = out
+            .iter()
+            .filter(|i| matches!(i, ConversationItem::ToolResult(_)))
+            .map(|i| i.text_content().len())
+            .sum::<usize>();
+        assert!(
+            read > read_chars / 2,
+            "{window}: {read} of {read_chars} characters read are in it"
+        );
+        assert!(estimate_conversation_tokens(&out) <= fitted_input_budget(window, 0) + 64);
+    }
+}
+
+#[test]
+fn a_small_window_asks_for_a_short_summary() {
+    use crate::session::helpers::session_compact::{
+        build_compaction_prompt, build_compaction_prompt_for_window,
+    };
+    let small = build_compaction_prompt_for_window(None, false, 16_384);
+    assert!(small.contains("under 900 words"));
+    assert!(!small.contains("few thousand words"));
+    assert_eq!(
+        build_compaction_prompt_for_window(None, false, 200_000),
+        build_compaction_prompt(None, false)
+    );
 }

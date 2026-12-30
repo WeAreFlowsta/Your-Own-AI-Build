@@ -3411,3 +3411,91 @@ fn fit_counts_encrypted_reasoning_against_budget() {
         "recent turn must survive"
     );
 }
+/// A session as it stands when one large read fills a 16k window.
+fn small_window_session() -> Vec<ConversationItem> {
+    use xai_grok_sampling_types::ToolCall;
+    let call = |id: &str| {
+        ConversationItem::assistant_tool_calls(vec![ToolCall {
+            id: id.into(),
+            name: "read_file".to_string(),
+            arguments: "{}".into(),
+        }])
+    };
+    vec![
+        ConversationItem::system("s".repeat(9_000)),
+        ConversationItem::user_meta("p".repeat(2_000)),
+        ConversationItem::user(
+            "<user_query>\nmake a backup of main.py, change nothing\n</user_query>",
+        ),
+        ConversationItem::user_meta(format_compact_summary_content(
+            "<summary>the first backup is done</summary>",
+        )),
+        call("c1"),
+        ConversationItem::tool_result("c1", "a".repeat(16_000)),
+        call("c2"),
+        ConversationItem::tool_result("c2", "b".repeat(16_000)),
+    ]
+}
+#[test]
+fn fit_for_summary_keeps_the_request_and_the_earlier_summary() {
+    // Dropping oldest-first alone loses both.
+    let plain = fit_conversation_to_budget(small_window_session(), 7_000);
+    assert!(
+        !plain
+            .iter()
+            .any(|i| i.text_content().contains("make a backup"))
+    );
+
+    let out = fit_conversation_for_summary(small_window_session(), 7_000);
+    let at = |needle: &str| {
+        out.iter()
+            .position(|i| i.text_content().contains(needle))
+            .unwrap_or_else(|| panic!("{needle:?} must be in the summary request"))
+    };
+    assert!(matches!(out.first(), Some(ConversationItem::System(_))));
+    assert_eq!(at("make a backup"), 1);
+    assert_eq!(at("the first backup is done"), 2);
+    assert!(at("bbbb") > 2, "the most recent work follows");
+    let est: u64 = out.iter().map(estimate_item_tokens).sum();
+    assert!(est <= 7_000 + 64, "stays in the budget, got {est}");
+    assert!(validate_compacted_history(&out).is_empty());
+}
+#[test]
+fn fit_for_summary_shortens_a_request_that_is_itself_too_long() {
+    let conv = vec![
+        ConversationItem::system("sys"),
+        ConversationItem::user("q".repeat(40_000)),
+        ConversationItem::assistant("r".repeat(8_000)),
+        ConversationItem::assistant("latest"),
+    ];
+    let out = fit_conversation_for_summary(conv, 1_000);
+    assert!(out.iter().any(|i| {
+        let t = i.text_content();
+        t.starts_with("qqq") && t.contains("truncated")
+    }));
+    assert_eq!(
+        out.last().map(|i| i.text_content().to_string()),
+        Some("latest".to_string())
+    );
+    assert!(out.iter().map(estimate_item_tokens).sum::<u64>() <= 1_000 + 64);
+}
+#[test]
+fn fit_for_summary_repeats_nothing_that_was_kept() {
+    let conv = vec![
+        ConversationItem::system("sys"),
+        ConversationItem::assistant("x".repeat(8_000)),
+        ConversationItem::user("the request"),
+        ConversationItem::assistant("latest"),
+    ];
+    let out = fit_conversation_for_summary(conv, 200);
+    let n = out
+        .iter()
+        .filter(|i| i.text_content().contains("the request"))
+        .count();
+    assert_eq!(n, 1);
+    // All of it fits: untouched.
+    assert_eq!(
+        fit_conversation_for_summary(small_window_session(), 1_000_000).len(),
+        8
+    );
+}

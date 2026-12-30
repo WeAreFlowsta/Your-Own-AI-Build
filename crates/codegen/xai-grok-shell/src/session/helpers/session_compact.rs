@@ -241,6 +241,37 @@ pub(crate) fn build_compaction_prompt(
     }
 }
 
+/// At or under this window the reserve made for large models would leave little or no room for the conversation itself.
+/// A model run on the person's own computer usually has 16k or 32k.
+const SMALL_WINDOW_TOKENS: u64 = 65_536;
+pub(crate) fn is_small_window(context_window: u64) -> bool {
+    context_window <= SMALL_WINDOW_TOKENS
+}
+
+/// How long the default prompt lets a summary be.
+const SUMMARY_LENGTH_SENTENCE: &str = "so aim for at most a few thousand words.";
+
+/// [`build_compaction_prompt`] with the summary's length set by a small window.
+/// A few thousand words would fill a 16k window again at once.
+pub(crate) fn build_compaction_prompt_for_window(
+    user_context: Option<&str>,
+    use_short_prompt: bool,
+    context_window: u64,
+) -> String {
+    let prompt = build_compaction_prompt(user_context, use_short_prompt);
+    if !is_small_window(context_window) {
+        return prompt;
+    }
+    let words = (context_window / 18 / 100).max(4) * 100;
+    prompt.replacen(
+        SUMMARY_LENGTH_SENTENCE,
+        &format!(
+            "so keep the whole summary under {words} words. Quote code only where its exact text is needed to continue; files can be read again. Write only what the conversation shows, and \"None\" where it shows nothing: never fill a gap with a guess."
+        ),
+        1,
+    )
+}
+
 /// `SELF_SUMMARIZATION_PROMPT` with the goal objective appended in a `<user_provided_context>` tag.
 fn short_compaction_prompt(user_context: Option<&str>) -> String {
     match user_context {

@@ -128,6 +128,7 @@ impl CompactionSampler for ShellCompactionSampler {
             self.use_short_prompt,
             self.sampling_config.max_request_bytes,
             self.compaction_tool_tokens,
+            self.sampling_config.context_window,
         );
         self.state.lock().unwrap().record_attempt(&chat_history);
 

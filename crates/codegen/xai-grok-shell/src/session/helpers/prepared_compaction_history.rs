@@ -8,7 +8,7 @@ use xai_chat_state::image_budget::{
 };
 use xai_grok_sampling_types::ConversationItem;
 
-use super::session_compact::build_compaction_prompt;
+use super::session_compact::build_compaction_prompt_for_window;
 
 /// The exact owned history sent by a compaction attempt and persisted in its artifact.
 pub(crate) struct PreparedCompactionHistory {
@@ -57,8 +57,9 @@ pub(crate) fn build_compaction_chat_history(
     use_short_prompt: bool,
     max_request_bytes: Option<NonZeroU64>,
     compaction_tool_tokens: u64,
+    context_window: u64,
 ) -> PreparedCompactionHistory {
-    let prompt = build_compaction_prompt(user_context, use_short_prompt);
+    let prompt = build_compaction_prompt_for_window(user_context, use_short_prompt, context_window);
     chat_history.push(ConversationItem::user(prompt));
     prepare_items(chat_history, max_request_bytes, compaction_tool_tokens)
 }

@@ -179,6 +179,65 @@ pub fn fit_conversation_to_budget(
     }
     head
 }
+/// [`fit_conversation_to_budget`] for a summarization request: the last request a person typed and the previous compaction summary are always in it.
+/// Both sit at the start of the history, so dropping oldest-first loses them, and a model asked to summarize work without the request invents one.
+/// Each takes at most a quarter of the room left beside the system message; the rest goes to the most recent turns.
+pub fn fit_conversation_for_summary(
+    conversation: Vec<ConversationItem>,
+    max_tokens: u64,
+) -> Vec<ConversationItem> {
+    let total: u64 = conversation.iter().map(estimate_item_tokens).sum();
+    if total <= max_tokens {
+        return conversation;
+    }
+    let head_len = usize::from(matches!(
+        conversation.first(),
+        Some(ConversationItem::System(_))
+    ));
+    let head_tokens: u64 = conversation
+        .iter()
+        .take(head_len)
+        .map(estimate_item_tokens)
+        .sum();
+    let anchor_cap = max_tokens.saturating_sub(head_tokens) / 4;
+    let mut anchor_idxs: Vec<usize> = [
+        conversation.iter().rposition(is_compaction_summary),
+        conversation.iter().rposition(is_real_user_turn),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    anchor_idxs.sort_unstable();
+    let anchors: Vec<(usize, ConversationItem)> = anchor_idxs
+        .into_iter()
+        .filter_map(|idx| Some((idx, conversation.get(idx)?.clone())))
+        .flat_map(|(idx, item)| {
+            strip_images(vec![item])
+                .into_iter()
+                .map(move |item| (idx, truncate_item_to_tokens(item, anchor_cap)))
+        })
+        .collect();
+    let anchor_tokens: u64 = anchors
+        .iter()
+        .map(|(_, item)| estimate_item_tokens(item))
+        .sum();
+    let len = conversation.len();
+    let mut fitted =
+        fit_conversation_to_budget(conversation, max_tokens.saturating_sub(anchor_tokens));
+    // What was kept after the system message is always a suffix of the history.
+    let kept_from = len.saturating_sub(fitted.len().saturating_sub(head_len));
+    let lost = anchors
+        .into_iter()
+        .filter(|(idx, _)| *idx < kept_from)
+        .map(|(_, item)| item);
+    fitted.splice(head_len..head_len, lost);
+    fitted
+}
+/// The message that carries an earlier compaction's summary ([`format_compact_summary_content`]).
+fn is_compaction_summary(item: &ConversationItem) -> bool {
+    matches!(item, ConversationItem::User(u) if !u.synthetic_reason.is_human())
+        && item.text_content().starts_with(COMPACT_SUMMARY_PREAMBLE)
+}
 /// Keep the most-recent turn but truncate its content to `budget` (with its owning `tool_use`) instead of dropping it.
 fn recover_truncated_tail_unit(
     mut body: Vec<ConversationItem>,
@@ -807,13 +866,16 @@ fn neutralize_compaction_control_tokens(text: &str) -> String {
         .replace("</summary_request>", "<\u{200b}/summary_request>")
         .replace("<summary_request>", "<\u{200b}summary_request>")
 }
+/// How the message carrying a compaction summary begins.
+const COMPACT_SUMMARY_PREAMBLE: &str =
+    "This session is being continued from a previous conversation that ran out of context.";
 /// Clean tags via [`format_compact_summary`] and prepend the continuation
 /// preamble. This is the user message content that replaces the compacted
 /// conversation.
 pub fn format_compact_summary_content(raw_summary: &str) -> String {
     let cleaned = format_compact_summary(raw_summary);
     format!(
-        "This session is being continued from a previous conversation that ran out of context. \
+        "{COMPACT_SUMMARY_PREAMBLE} \
          The summary below covers the earlier portion of the conversation.\n\n{cleaned}"
     )
 }

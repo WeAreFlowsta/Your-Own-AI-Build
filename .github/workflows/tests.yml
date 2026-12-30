@@ -69,6 +69,11 @@ jobs:
       - name: Read tool and its limits
         run: cargo test --locked -p xai-grok-tools --lib -- read_file types::context
 
+      - name: Summarizing a full session
+        run: |
+          cargo test --locked -p xai-chat-state --lib -- compaction
+          cargo test --locked -p xai-grok-shell --lib -- verbatim_input_tests prepared_compaction_history full_replace_compaction session_compact two_pass
+
   audit:
     name: Dependency advisories
     runs-on: ubuntu-22.04

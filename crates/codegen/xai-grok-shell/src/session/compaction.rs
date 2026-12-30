@@ -14,7 +14,7 @@ use crate::session::helpers::compaction_context::CompactionInputs;
 use crate::session::helpers::compaction_context::to_system_reminder;
 use crate::session::helpers::session_compact::{
     COMPACT_FAILED_PREFIX, CompactOutput, CompactionOutcome, build_compaction_prompt,
-    generate_session_compact, is_context_length_error, retain_session_asset_files,
+    generate_session_compact, is_context_length_error, is_small_window, retain_session_asset_files,
 };
 use crate::session::persistence::PersistenceMsg;
 use crate::session::two_pass::{
@@ -56,6 +56,21 @@ fn format_loop_next_fire(
 }
 /// Reserve for the prompt and generated summary (plus reasoning on Responses/Messages); 32_768 covers p99 of prod output (~20k p95).
 const SUMMARY_BUDGET_RESERVE_TOKENS: u64 = 32_768;
+/// The least a small window sets aside: the prompt (about 1k), some reasoning and a short summary.
+const SMALL_WINDOW_MIN_RESERVE_TOKENS: u64 = 6_144;
+/// Tokens set aside for the summary prompt and its answer: a quarter of a small window, the fixed reserve on a larger one.
+fn summary_reserve_tokens(context_window: u64) -> u64 {
+    if is_small_window(context_window) {
+        (context_window / 4).max(SMALL_WINDOW_MIN_RESERVE_TOKENS)
+    } else {
+        SUMMARY_BUDGET_RESERVE_TOKENS
+    }
+}
+/// The summarizer is sent the tool definitions only to match the engine's prompt cache.
+/// In a small window they take the room the conversation needs, so they stay out when both do not fit.
+fn summarize_without_tools(estimate: u64, tool_tokens: u64, context_window: u64) -> bool {
+    is_small_window(context_window) && estimate > fitted_input_budget(context_window, tool_tokens)
+}
 /// Default percentage points below the auto-compact threshold at which prefire (background pass-1) starts.
 /// The lead gives pass-1 runway to finish before the limit.
 /// Override with `GROK_PREFIRE_LEAD_PERCENT`.
@@ -185,6 +200,10 @@ impl SessionActor {
         let Some(cw) = sampling_cfg.as_ref().map(|c| c.context_window.get()) else {
             return false;
         };
+        // Pass-1 sends the whole prefix beside the tool definitions, which a small window has no room to answer.
+        if is_small_window(cw) {
+            return false;
+        }
         let estimated_total = self.chat_state_handle.get_estimated_total_tokens().await;
         let threshold = self.compaction.threshold_percent.get() as u64;
         let start_pct = threshold.saturating_sub(prefire_lead_percent());
@@ -404,12 +423,17 @@ pub(crate) struct AutoCompactTriggerInfo {
 }
 /// The "always fits" lossy summarization budget (~70% of window, minus tool definitions); shared by the ladder's Lossy step and the cold Lossy start.
 fn lossy_input_budget(context_window: u64, tool_tokens: u64) -> u64 {
-    (context_window.saturating_mul(7) / 10).saturating_sub(tool_tokens)
+    let budget = (context_window.saturating_mul(7) / 10).saturating_sub(tool_tokens);
+    if is_small_window(context_window) {
+        budget.min(fitted_input_budget(context_window, tool_tokens))
+    } else {
+        budget
+    }
 }
 /// Verbatim-fitted budget: leave room for the summary prompt plus tool-definition prefix.
 fn fitted_input_budget(context_window: u64, tool_tokens: u64) -> u64 {
     context_window
-        .saturating_sub(SUMMARY_BUDGET_RESERVE_TOKENS)
+        .saturating_sub(summary_reserve_tokens(context_window))
         .saturating_sub(tool_tokens)
 }
 /// Input ladder: verbatim, then verbatim fitted, then lossy.
@@ -447,7 +471,7 @@ fn start_verbatim_compact_turns(
             "verbatim compact estimate exceeds fitted budget; starting at verbatim_fitted"
         );
         (
-            xai_chat_state::compaction_utils::fit_conversation_to_budget(turns, budget),
+            xai_chat_state::compaction_utils::fit_conversation_for_summary(turns, budget),
             CompactInputStage::VerbatimFitted,
         )
     } else {
@@ -1083,8 +1107,27 @@ impl SessionActor {
             .collect();
         let compaction_hosted_tools: Vec<xai_grok_sampling_types::HostedTool> =
             self.hosted_tools_for_turn();
+        let (compaction_tools, compaction_hosted_tools, compaction_tool_tokens) =
+            if summarize_without_tools(
+                xai_chat_state::estimate_conversation_tokens(&simplified_messages),
+                compaction_tool_tokens,
+                context_window,
+            ) {
+                tracing::info!(
+                    context_window,
+                    tool_tokens = compaction_tool_tokens,
+                    "compaction: small window, tool definitions left out of the summary request"
+                );
+                (Vec::new(), Vec::new(), 0)
+            } else {
+                (
+                    compaction_tools,
+                    compaction_hosted_tools,
+                    compaction_tool_tokens,
+                )
+            };
         if lossy_input {
-            simplified_messages = xai_chat_state::compaction_utils::fit_conversation_to_budget(
+            simplified_messages = xai_chat_state::compaction_utils::fit_conversation_for_summary(
                 simplified_messages,
                 lossy_input_budget(context_window, compaction_tool_tokens),
             );
@@ -1240,13 +1283,13 @@ impl SessionActor {
                                             verbatim,
                                         )
                                         .await;
-                                    xai_chat_state::compaction_utils::fit_conversation_to_budget(
+                                    xai_chat_state::compaction_utils::fit_conversation_for_summary(
                                         pruned,
                                         fitted_input_budget(context_window, compaction_tool_tokens),
                                     )
                                 }
                                 CompactInputStage::Lossy => {
-                                    xai_chat_state::compaction_utils::fit_conversation_to_budget(
+                                    xai_chat_state::compaction_utils::fit_conversation_for_summary(
                                         xai_chat_state::compaction_utils::prepare_conversation_for_summarization(
                                             conv,
                                         ),

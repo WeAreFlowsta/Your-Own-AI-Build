@@ -12,11 +12,12 @@ fn data_image(bytes: usize) -> ContentPart {
 #[test]
 fn reserved_tool_headroom_triggers_small_history_once() {
     let source = vec![ConversationItem::user_with_parts(vec![data_image(500)])];
-    let unreserved = build_compaction_chat_history(source.clone(), None, true, None, 0);
+    let unreserved = build_compaction_chat_history(source.clone(), None, true, None, 0, 200_000);
     let effective_trigger = unreserved.image_budget.body_bytes.saturating_sub(1);
     let reserved_bytes = IMAGE_COMPACT_TRIGGER_BYTES.saturating_sub(effective_trigger);
     let reserved_tokens = u64::try_from(reserved_bytes.div_ceil(4)).unwrap();
-    let prepared = build_compaction_chat_history(source, None, true, None, reserved_tokens);
+    let prepared =
+        build_compaction_chat_history(source, None, true, None, reserved_tokens, 200_000);
 
     assert!(!unreserved.image_budget.needs_image_compaction);
     assert!(prepared.image_budget.needs_image_compaction);
@@ -45,7 +46,7 @@ fn compaction_summary_input_projects_agent_message_once_and_keeps_source_raw() {
     let source = vec![ConversationItem::agent_message(&raw)];
     let source_serialized = serde_json::to_vec(&source).unwrap();
 
-    let prepared = build_compaction_chat_history(source.clone(), None, true, None, 0);
+    let prepared = build_compaction_chat_history(source.clone(), None, true, None, 0, 200_000);
     let final_boundary = CompactionHistoryInput::from(prepared).prepare(None, 0);
 
     assert_eq!(
@@ -72,6 +73,7 @@ fn prepared_image_only_agent_history_cannot_be_projected_again() {
         true,
         None,
         0,
+        200_000,
     );
     let final_boundary = CompactionHistoryInput::from(prepared).prepare(None, 0);
     let Some(ConversationItem::User(user)) = final_boundary.items.first() else {
@@ -93,7 +95,7 @@ fn no_image_history_preserves_non_agent_message_prefix_before_prompt() {
         ConversationItem::tool_result("call-1", "tool text"),
     ];
     let source_serialized = serde_json::to_value(&source).unwrap();
-    let request = build_compaction_chat_history(source.clone(), None, true, None, 0);
+    let request = build_compaction_chat_history(source.clone(), None, true, None, 0, 200_000);
 
     assert_eq!(request.image_budget.inline_images, 0);
     assert_eq!(
