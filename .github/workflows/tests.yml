@@ -92,5 +92,6 @@ jobs:
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
       # RUSTSEC-2023-0071 (rsa): used only to make keys in the sign-in crate's tests; not in the shipped helper.
+      # RUSTSEC-2026-0733 (eventsource-stream): no fixed version yet. A reply that starts with a byte order mark stops the helper; it reads replies from the app's own local address.
       - name: No known advisories
-        run: cargo audit --ignore RUSTSEC-2023-0071
+        run: cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0733
