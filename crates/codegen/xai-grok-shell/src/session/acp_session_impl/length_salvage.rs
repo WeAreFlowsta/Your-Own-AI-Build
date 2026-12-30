@@ -66,8 +66,8 @@ pub(super) fn has_cut_tool_call(tool_calls: &[ToolCall]) -> bool {
 /// What the model is told in place of its cut reply.
 /// Told only that its JSON is broken, a model writes the same long file again, with less room each time.
 pub(super) fn cut_reply_reminder(room_tokens: u64) -> String {
-    // Half the room for one call, at about 12 tokens a line.
-    let lines = (room_tokens / 24).clamp(30, 200) / 10 * 10;
+    // Half the room for one call, at about 40 tokens a line: a line of code with a comment takes that many.
+    let lines = (room_tokens / 80).clamp(20, 100) / 10 * 10;
     format!(
         "Your last reply was cut off because it was too long for the room left, and none of it was kept. \
          Nothing it wrote or called was carried out. Keep your thinking short and send less at once. \
@@ -296,9 +296,9 @@ mod tests {
 
     #[test]
     fn the_advice_fits_the_room() {
-        assert!(cut_reply_reminder(0).contains("first 30 lines"));
-        assert!(cut_reply_reminder(2_450).contains("first 100 lines"));
-        assert!(cut_reply_reminder(60_000).contains("first 200 lines"));
+        assert!(cut_reply_reminder(0).contains("first 20 lines"));
+        assert!(cut_reply_reminder(4_900).contains("first 60 lines"));
+        assert!(cut_reply_reminder(60_000).contains("first 100 lines"));
     }
 
     #[test]
