@@ -45,7 +45,16 @@ jobs:
           key: tests
 
       - name: The helper compiles
-        run: cargo check --locked -p xai-grok-pager-bin
+        run: |
+          cargo build --locked -p xai-grok-pager-bin
+          strip target/debug/your-own-ai-build
+
+      # To try a change in the app before a release is cut.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helper-linux-debug
+          path: target/debug/your-own-ai-build
+          retention-days: 7
 
       # One crate at a time, as they are run on the dev box: together, cargo
       # turns on extra features across them and other tests come into play.
