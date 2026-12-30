@@ -179,9 +179,10 @@ pub fn fit_conversation_to_budget(
     }
     head
 }
-/// [`fit_conversation_to_budget`] for a summarization request: the last request a person typed and the previous compaction summary are always in it.
+/// [`fit_conversation_to_budget`] for a summarization request: what the person asked and the previous compaction summary are always in it.
 /// Both sit at the start of the history, so dropping oldest-first loses them, and a model asked to summarize work without the request invents one.
-/// Each takes at most a quarter of the room left beside the system message; the rest goes to the most recent turns.
+/// The requests are kept newest first, because the newest is often only "go on". They share a quarter of the room left beside the system message,
+/// the summary takes at most another quarter, and the rest goes to the most recent turns.
 pub fn fit_conversation_for_summary(
     conversation: Vec<ConversationItem>,
     max_tokens: u64,
@@ -200,23 +201,36 @@ pub fn fit_conversation_for_summary(
         .map(estimate_item_tokens)
         .sum();
     let anchor_cap = max_tokens.saturating_sub(head_tokens) / 4;
-    let mut anchor_idxs: Vec<usize> = [
-        conversation.iter().rposition(is_compaction_summary),
-        conversation.iter().rposition(is_real_user_turn),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    anchor_idxs.sort_unstable();
-    let anchors: Vec<(usize, ConversationItem)> = anchor_idxs
-        .into_iter()
-        .filter_map(|idx| Some((idx, conversation.get(idx)?.clone())))
-        .flat_map(|(idx, item)| {
-            strip_images(vec![item])
-                .into_iter()
-                .map(move |item| (idx, truncate_item_to_tokens(item, anchor_cap)))
-        })
-        .collect();
+    let mut anchors: Vec<(usize, ConversationItem)> = Vec::new();
+    let mut keep = |idx: usize, room: u64| -> u64 {
+        let Some(item) = conversation.get(idx) else {
+            return 0;
+        };
+        let mut used = 0;
+        for item in strip_images(vec![item.clone()]) {
+            let item = truncate_item_to_tokens(item, room);
+            used += estimate_item_tokens(&item);
+            anchors.push((idx, item));
+        }
+        used
+    };
+    if let Some(idx) = conversation.iter().rposition(is_compaction_summary) {
+        keep(idx, anchor_cap);
+    }
+    let mut room = anchor_cap;
+    for (idx, _) in conversation
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, item)| is_real_user_turn(item))
+    {
+        room = room.saturating_sub(keep(idx, room));
+        // Less than this holds no request worth reading.
+        if room < 32 {
+            break;
+        }
+    }
+    anchors.sort_by_key(|(idx, _)| *idx);
     let anchor_tokens: u64 = anchors
         .iter()
         .map(|(_, item)| estimate_item_tokens(item))

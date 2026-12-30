@@ -3461,6 +3461,42 @@ fn fit_for_summary_keeps_the_request_and_the_earlier_summary() {
     assert!(validate_compacted_history(&out).is_empty());
 }
 #[test]
+fn fit_for_summary_keeps_the_request_behind_a_go_on() {
+    let mut conv = small_window_session();
+    conv.push(ConversationItem::assistant(
+        "Continuing with the next file.",
+    ));
+    conv.push(ConversationItem::user("go on"));
+    conv.push(ConversationItem::assistant("c".repeat(16_000)));
+    let out = fit_conversation_for_summary(conv, 7_000);
+    let count = |needle: &str| {
+        out.iter()
+            .filter(|i| i.text_content().contains(needle))
+            .count()
+    };
+    assert_eq!(count("make a backup"), 1);
+    assert_eq!(count("the first backup is done"), 1);
+    assert_eq!(count("go on"), 1);
+    assert!(count("cccc") > 0, "the most recent work follows");
+    assert!(out.iter().map(estimate_item_tokens).sum::<u64>() <= 7_000 + 64);
+}
+#[test]
+fn fit_for_summary_keeps_the_newest_requests_when_not_all_fit() {
+    let mut conv = vec![ConversationItem::system("sys")];
+    for n in 0..40 {
+        conv.push(ConversationItem::user(format!(
+            "request {n:02} {}",
+            "q".repeat(400)
+        )));
+        conv.push(ConversationItem::assistant("r".repeat(2_000)));
+    }
+    let out = fit_conversation_for_summary(conv, 4_000);
+    let has = |needle: &str| out.iter().any(|i| i.text_content().contains(needle));
+    assert!(has("request 39") && has("request 35"));
+    assert!(!has("request 00"));
+    assert!(out.iter().map(estimate_item_tokens).sum::<u64>() <= 4_000 + 64);
+}
+#[test]
 fn fit_for_summary_shortens_a_request_that_is_itself_too_long() {
     let conv = vec![
         ConversationItem::system("sys"),
