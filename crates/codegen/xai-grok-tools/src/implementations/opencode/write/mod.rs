@@ -44,7 +44,7 @@ const LOST_LINES_MIN: usize = 20;
 /// A model that writes a long file in parts can lose track of what it has written, most of all after its session was condensed.
 /// It then starts at the top again and replaces the parts that were done with a shorter first one.
 /// Shortening a file on purpose is still possible with an edit.
-fn starts_the_file_again(old: &str, new: &str) -> Option<String> {
+pub(crate) fn starts_the_file_again(old: &str, new: &str) -> Option<String> {
     let filled = |text: &str| -> Vec<String> {
         text.lines()
             .map(|line| line.trim_end().to_string())

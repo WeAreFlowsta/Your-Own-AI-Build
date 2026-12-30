@@ -328,6 +328,13 @@ async fn handle_new_file_creation(
         Ok(crate::types::memory_v2::MemoryV2Write::Outside) => false,
         Err(error) => return Ok(SearchReplaceOutput::InvalidInput(error)),
     };
+    if !is_memory_write
+        && let Some(old) = old_text.as_deref()
+        && let Some(why) =
+            crate::implementations::opencode::write::starts_the_file_again(old, &input.new_string)
+    {
+        return Ok(SearchReplaceOutput::InvalidInput(why));
+    }
     if !is_memory_write && let Err(e) = fs.write_file(path, input.new_string.as_bytes()).await {
         return Ok(match e.io_error_kind() {
             Some(std::io::ErrorKind::NotFound) => {
@@ -1423,6 +1430,28 @@ mod tests {
             }
             other => panic!("Expected EditsApplied, got {:?}", other),
         }
+    }
+    /// Writing only the first lines of a longer file again would delete the rest of it.
+    #[tokio::test]
+    async fn empty_old_string_does_not_start_a_longer_file_again() {
+        let tmp = TempDir::new().unwrap();
+        let lines =
+            |n: usize| -> String { (1..=n).map(|i| format!("line number {i}\n")).collect() };
+        std::fs::write(tmp.path().join("existing.txt"), lines(70)).unwrap();
+        let tool = SearchReplaceTool;
+        let resources = test_resources(tmp.path());
+        let input = make_input("existing.txt", "", &lines(10));
+        let result = xai_tool_runtime::Tool::run(&tool, test_ctx(resources.into_shared()), input)
+            .await
+            .unwrap();
+        assert!(
+            matches!(&result, SearchReplaceOutput::InvalidInput(why) if why.starts_with("Not written")),
+            "{result:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("existing.txt")).unwrap(),
+            lines(70)
+        );
     }
     #[tokio::test]
     async fn empty_old_string_overrides_with_explicit_false() {
