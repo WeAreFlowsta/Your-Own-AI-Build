@@ -139,29 +139,42 @@ pub(super) fn read_files_out_of_view(
 }
 
 /// Condensing takes the text of every file that was read. Not told so, a model goes on writing what a file said as if it still saw it, and makes it up.
-pub(super) fn read_again_before_use(files: &[String]) -> String {
-    if files.is_empty() {
-        return String::new();
-    }
+fn read_again_before_use(files: &[String]) -> String {
     format!(
-        "\nYou read these files earlier, and what they say is no longer in front of you: {}. \
-         Before you write anything that comes from one of them, read that part of it again. \
-         Do not fill it in from memory or from a pattern.",
-        files.join(", ")
+        "read the part you need of {} again: what it says is no longer in front of you, and it must not be made up.",
+        files.join(" or ")
     )
 }
 
 /// What a small window is told after condensing, once a reply in it was cut.
 /// It is the last thing the model reads, so it must not sound like a new order: told only how to write a long file, a model whose file is finished writes it again.
-pub(super) fn go_on_after_condensing(files: &[String], room_tokens: u64) -> String {
+/// For the same reason, reading again is only spoken of for what is missing.
+pub(super) fn go_on_after_condensing(
+    files: &[String],
+    out_of_view: &[String],
+    room_tokens: u64,
+) -> String {
     if files.is_empty() {
-        return parts_advice(room_tokens);
+        let mut told = parts_advice(room_tokens);
+        if !out_of_view.is_empty() {
+            told.push_str(" Before you write anything taken from a file you read earlier, ");
+            told.push_str(&read_again_before_use(out_of_view));
+        }
+        return told;
     }
+    let (first, then) = if out_of_view.is_empty() {
+        (String::new(), "Make")
+    } else {
+        (
+            format!("First {} ", read_again_before_use(out_of_view)),
+            "Then make",
+        )
+    };
     format!(
         "The request above is not new: it has been worked on for a while. \
          What is on disk now, read just before this note:\n{}\n\
          This counts more than the summary. If everything asked for is there, say so and stop. \
-         If not, add only what is missing: an edit that finds that last line and puts the new lines after it, at most {} lines in each call. \
+         If not, add only what is missing. {first}{then} an edit that finds that last line and puts the new lines after it, at most {} lines in each call. \
          Writing the file again replaces everything in it.",
         files.join("\n"),
         lines_in_a_part(room_tokens)
@@ -267,9 +280,11 @@ impl SessionActor {
             } else {
                 Vec::new()
             };
-            let mut told = go_on_after_condensing(&files, window.saturating_sub(taken));
-            told.push_str(&read_again_before_use(&out_of_view));
-            self.push_system_reminder(&told);
+            self.push_system_reminder(&go_on_after_condensing(
+                &files,
+                &out_of_view,
+                window.saturating_sub(taken),
+            ));
         }
     }
 
@@ -448,11 +463,11 @@ mod tests {
         assert_eq!(files.len(), 2, "a deleted file is not named: {files:?}");
         assert!(files.contains(&"- catalog.py: 3 lines, ending with: last = 1".to_string()));
         assert!(files.contains(&"- empty.py: empty".to_string()));
-        let told = go_on_after_condensing(&files, 4_900);
+        let told = go_on_after_condensing(&files, &[], 4_900);
         assert!(told.contains("ending with: last = 1"));
         assert!(told.contains("at most 60 lines"));
         assert!(told.contains("say so and stop"));
-        assert_eq!(go_on_after_condensing(&[], 4_900), parts_advice(4_900));
+        assert_eq!(go_on_after_condensing(&[], &[], 4_900), parts_advice(4_900));
     }
 
     #[test]
@@ -466,9 +481,17 @@ mod tests {
         // Not the file it writes, not a deleted one, and the latest first.
         let named = read_files_out_of_view(dir.path(), &read, &written);
         assert_eq!(named, ["c.md", "b.md", "a.md"]);
-        let told = read_again_before_use(&["items.txt".to_string()]);
-        assert!(told.contains("no longer in front of you: items.txt."));
-        assert_eq!(read_again_before_use(&[]), "");
+        let source = ["items.txt".to_string()];
+        let on_disk = ["- catalog.py: 3 lines, ending with: last = 1".to_string()];
+        let told = go_on_after_condensing(&on_disk, &source, 4_900);
+        let (stop, missing) = told
+            .split_once("If not, add only what is missing.")
+            .unwrap();
+        assert!(!stop.contains("items.txt"));
+        assert!(missing.contains("First read the part you need of items.txt again"));
+        assert!(missing.contains("Then make an edit"));
+        // Nothing written yet: the source is named all the same.
+        assert!(go_on_after_condensing(&[], &source, 4_900).contains("of items.txt again"));
     }
 
     #[test]
