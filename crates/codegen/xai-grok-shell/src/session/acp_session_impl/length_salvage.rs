@@ -183,12 +183,26 @@ pub(super) fn go_on_after_condensing(
 
 /// What the model is told in place of its cut reply.
 /// Told only that its JSON is broken, a model writes the same long file again, with less room each time.
-pub(super) fn cut_reply_reminder(room_tokens: u64) -> String {
+/// This one is an order, for the next call: "if you have a long file to write" was read over, and the whole file came again.
+pub(super) fn cut_reply_reminder(room_tokens: u64, attempt: u32) -> String {
+    let lines = lines_in_a_part(room_tokens);
+    let (again, lines) = if attempt > 1 {
+        (
+            "This is the second time in a row. ",
+            (lines / 20 * 10).max(20),
+        )
+    } else {
+        ("", lines)
+    };
     format!(
         "Your last reply was cut off because it was too long for the room left, and none of it was kept. \
          Nothing it wrote or called was carried out; what earlier calls did is still there. \
-         Keep your thinking short and send less at once. {}",
-        parts_advice(room_tokens)
+         {again}Keep your thinking short. \
+         Your next call may hold at most {lines} lines of a file, and ends there. \
+         If the file is already there, keep what is in it: read its last lines and add only what is missing with an edit. \
+         Writing it again replaces everything in it. \
+         If it is not there yet, write only its first {lines} lines. \
+         Each next part is added with an edit, in a call of its own."
     )
 }
 
@@ -252,7 +266,10 @@ impl SessionActor {
             }
         }
         let taken = self.chat_state_handle.get_estimated_total_tokens().await;
-        self.push_system_reminder(&cut_reply_reminder(context_window.saturating_sub(taken)));
+        self.push_system_reminder(&cut_reply_reminder(
+            context_window.saturating_sub(taken),
+            attempt,
+        ));
         self.compaction
             .reply_was_cut
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -448,9 +465,23 @@ mod tests {
 
     #[test]
     fn the_advice_fits_the_room() {
-        assert!(cut_reply_reminder(0).contains("parts of 20 lines"));
-        assert!(cut_reply_reminder(4_900).contains("parts of 60 lines"));
-        assert!(cut_reply_reminder(60_000).contains("parts of 100 lines"));
+        for (room, attempt, lines) in [
+            (0, 1, 20),
+            (4_900, 1, 60),
+            (60_000, 1, 100),
+            // Cut again: half as much.
+            (0, 2, 20),
+            (5_900, 2, 30),
+            (60_000, 2, 50),
+        ] {
+            let told = cut_reply_reminder(room, attempt);
+            assert!(
+                told.contains(&format!("at most {lines} lines")),
+                "{room} {attempt}: {told}"
+            );
+            assert_eq!(told.contains("second time"), attempt == 2);
+        }
+        assert!(parts_advice(4_900).contains("parts of 60 lines"));
     }
 
     #[test]
