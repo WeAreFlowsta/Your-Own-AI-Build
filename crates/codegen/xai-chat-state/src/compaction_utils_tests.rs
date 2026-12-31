@@ -3677,3 +3677,33 @@ fn a_cut_tool_result_says_it_was_not_fully_read() {
     assert!(truncate_tool_result("short", 2_000).is_none());
     assert!(truncate_tool_result(&text, 200).unwrap().len() <= 200);
 }
+#[test]
+fn a_query_that_was_worked_on_is_marked_and_a_new_one_is_not() {
+    let new = vec![
+        ConversationItem::system("sys"),
+        ConversationItem::user(wrap_user_query("first")),
+        ConversationItem::assistant("done"),
+        ConversationItem::user(wrap_user_query("second")),
+    ];
+    assert!(!last_query_was_worked_on(&new));
+    let mut worked_on = new.clone();
+    worked_on.push(ConversationItem::assistant("on it"));
+    assert!(last_query_was_worked_on(&worked_on));
+
+    let mut compacted = vec![
+        ConversationItem::system("sys"),
+        ConversationItem::user(wrap_user_query("second")),
+        ConversationItem::user_meta("the summary"),
+    ];
+    mark_last_query_as_worked_on(&mut compacted);
+    mark_last_query_as_worked_on(&mut compacted);
+    let text = at(&compacted, 1).text_content();
+    assert_eq!(text.matches("An earlier message from the user").count(), 1);
+    assert!(is_real_user_turn(at(&compacted, 1)));
+    assert_eq!(
+        extract_last_real_user_query(&compacted).as_deref(),
+        Some("second")
+    );
+    // Condensed again before the model came to answer: still not new.
+    assert!(last_query_was_worked_on(&compacted));
+}

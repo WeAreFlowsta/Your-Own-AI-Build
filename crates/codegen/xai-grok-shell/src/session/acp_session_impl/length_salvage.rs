@@ -73,7 +73,7 @@ fn lines_in_a_part(room_tokens: u64) -> u64 {
 pub(super) fn parts_advice(room_tokens: u64) -> String {
     let lines = lines_in_a_part(room_tokens);
     format!(
-        "Write a long file in parts of {lines} lines or fewer, one part in each call. \
+        "If you have a long file to write, send it in parts of {lines} lines or fewer, one part in each call. \
          If the file is already there, keep what is in it: read its last lines and add only what is missing with an edit. \
          Writing the file again replaces everything in it. \
          If it is not there yet, write the first part, then add each next part with an edit."
@@ -220,7 +220,7 @@ impl SessionActor {
     }
 
     /// Condensing drops what the model was told after a cut reply, and it then sends the whole file at once again: say it again, with how far the files on disk go.
-    pub(crate) async fn repeat_parts_advice_after_condensing(&self) {
+    pub(crate) async fn repeat_parts_advice_after_condensing(&self, worked_on: bool) {
         if !self
             .compaction
             .reply_was_cut
@@ -230,8 +230,13 @@ impl SessionActor {
         }
         if let Some(window) = self.small_window().await {
             let taken = self.chat_state_handle.get_estimated_total_tokens().await;
-            let written = self.chat_state_handle.get_agent_edited_paths().await;
-            let files = written_files_on_disk(self.tool_context.cwd.as_path(), written);
+            // A message the person has just sent is not about the files written before it.
+            let files = if worked_on {
+                let written = self.chat_state_handle.get_agent_edited_paths().await;
+                written_files_on_disk(self.tool_context.cwd.as_path(), written)
+            } else {
+                Vec::new()
+            };
             self.push_system_reminder(&go_on_after_condensing(
                 &files,
                 window.saturating_sub(taken),

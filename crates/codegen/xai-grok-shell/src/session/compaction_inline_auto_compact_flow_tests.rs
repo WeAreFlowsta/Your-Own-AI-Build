@@ -1475,7 +1475,7 @@ async fn compaction_rearms_failed_server_announcements() {
 /// After a reply was cut in a small window, condensing repeats how to write a long file; otherwise the next try sends all of it at once again.
 #[tokio::test(flavor = "current_thread")]
 async fn condensing_repeats_the_advice_to_write_in_parts() {
-    const ADVICE: &str = "Write a long file in parts";
+    const ADVICE: &str = "If you have a long file to write";
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async {
@@ -2078,7 +2078,8 @@ fn api_error_with_context_window(context_window: u64) -> xai_grok_sampler::Sampl
         retry_after_secs: None,
         should_retry: None,
         error_code: None,
-        model_metadata: Some(crate::sampling::ResponseModelMetadata { prompt_tokens: None,
+        model_metadata: Some(crate::sampling::ResponseModelMetadata {
+            prompt_tokens: None,
             context_window: Some(context_window),
             max_completion_tokens: None,
             models_etag: None,

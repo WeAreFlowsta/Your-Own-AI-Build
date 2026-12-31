@@ -469,6 +469,40 @@ const EARLIER_QUERY_NOTE: &str = "<system-reminder>\nAn earlier message from the
 fn earlier_query_item(query: &str) -> ConversationItem {
     ConversationItem::user(format!("{EARLIER_QUERY_NOTE}\n{}", wrap_user_query(query)))
 }
+/// Has the model answered or used a tool since the last real query?
+/// A session can also be condensed right after the person sent a message: that one is new.
+pub fn last_query_was_worked_on(conversation: &[ConversationItem]) -> bool {
+    let Some(at) = conversation.iter().rposition(is_real_user_turn) else {
+        return false;
+    };
+    conversation
+        .get(at)
+        .is_some_and(|item| item.text_content().contains(EARLIER_QUERY_NOTE))
+        || conversation.iter().skip(at + 1).any(|item| {
+            matches!(
+                item,
+                ConversationItem::Assistant(_) | ConversationItem::ToolResult(_)
+            )
+        })
+}
+/// Say in a compacted history that the last query is not new ([`last_query_was_worked_on`]).
+/// Standing bare before the summary it reads as just sent, and a small model starts the work again from the top.
+pub fn mark_last_query_as_worked_on(compacted: &mut [ConversationItem]) {
+    let Some(at) = compacted.iter().rposition(is_real_user_turn) else {
+        return;
+    };
+    let Some(ConversationItem::User(user)) = compacted.get_mut(at) else {
+        return;
+    };
+    for part in user.content.iter_mut() {
+        if let ContentPart::Text { text } = part {
+            if !text.contains(EARLIER_QUERY_NOTE) {
+                *text = format!("{EARLIER_QUERY_NOTE}\n{text}").into();
+            }
+            return;
+        }
+    }
+}
 /// What the person asked before the last real query, oldest first, within `max_tokens`.
 /// The last one is often only "go on"; alone in a compacted history it leaves the model to guess the work, and each
 /// further summary is then made from that guess. The newest are kept first, and a repeated one once.

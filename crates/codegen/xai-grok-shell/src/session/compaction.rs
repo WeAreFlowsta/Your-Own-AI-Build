@@ -26,6 +26,7 @@ use std::sync::Arc;
 use xai_chat_state::compaction_image_context::CompactionImageContext;
 use xai_chat_state::compaction_utils::{
     CompactedHistoryInput, CompactionAttempt, build_compacted_history, is_degenerate_summary,
+    last_query_was_worked_on, mark_last_query_as_worked_on,
     prepare_conversation_for_verbatim_summarization, sanitize_compacted_history,
     validate_compacted_history,
 };
@@ -1450,6 +1451,7 @@ impl SessionActor {
             };
         let user_message_prefix = self.build_user_message_prefix().await;
         let conversation = self.chat_state_handle.get_conversation().await;
+        let worked_on = is_small_window(context_window) && last_query_was_worked_on(&conversation);
         let (discovered_agents_md, all_skills_for_compaction, _edited_paths, mut state_context) =
             if use_short_prompt {
                 let empty_edited: std::collections::BTreeSet<String> = Default::default();
@@ -2006,6 +2008,10 @@ impl SessionActor {
                 summary_count,
             })
         };
+        let mut compacted_history = compacted_history;
+        if worked_on {
+            mark_last_query_as_worked_on(&mut compacted_history);
+        }
         let post_compaction_ms = apply_start.elapsed().as_millis() as u64;
         let prompt_index_at_compaction = self.chat_state_handle.get_prompt_index().await;
         let original_user_info = self
@@ -2121,7 +2127,7 @@ impl SessionActor {
         {
             self.push_system_reminder_with_tag(&hint, self.reminder_wrapper_tag());
         }
-        self.repeat_parts_advice_after_condensing().await;
+        self.repeat_parts_advice_after_condensing(worked_on).await;
         self.plan_mode.lock().reset_after_compaction();
         self.persist_plan_mode_state();
         self.dispatch_hook(
