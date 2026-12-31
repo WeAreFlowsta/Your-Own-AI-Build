@@ -516,13 +516,24 @@ impl ChatStateActor {
     /// Scales `base_estimate` by the provider-confirmed ratio, capped at the pre-rewrite total.
     pub(super) fn reseed_total_tokens(&self, base_estimate: u64) -> u64 {
         let pre_replace_total = self.state.total_tokens;
-        let mut estimated_tokens =
-            if pre_replace_total > 0 && self.state.estimate_at_last_response > 0 {
-                let ratio = pre_replace_total as f64 / self.state.estimate_at_last_response as f64;
-                (base_estimate as f64 * ratio).round() as u64
-            } else {
-                base_estimate
-            };
+        let mut estimated_tokens = if pre_replace_total > 0
+            && self.state.estimate_at_last_response > 0
+        {
+            // The estimate was taken before the reply was added, so it stands against the prompt alone.
+            // Counted with the reply, a long one makes a condensed session look full, and it is condensed again.
+            let confirmed = self
+                .state
+                .last_turn_usage
+                .as_ref()
+                .filter(|usage| {
+                    usage.prompt_tokens > 0 && u64::from(usage.total_tokens) == pre_replace_total
+                })
+                .map_or(pre_replace_total, |usage| u64::from(usage.prompt_tokens));
+            let ratio = confirmed as f64 / self.state.estimate_at_last_response as f64;
+            (base_estimate as f64 * ratio).round() as u64
+        } else {
+            base_estimate
+        };
         // Over-counting fires premature compaction; an under-count self-heals
         // on the next model response.
         if pre_replace_total > 0 {

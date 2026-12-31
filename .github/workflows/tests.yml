@@ -76,7 +76,7 @@ jobs:
         run: cargo test --locked -p xai-grok-login
 
       - name: Read tool and its limits
-        run: cargo test --locked -p xai-grok-tools --lib -- read_file types::context
+        run: cargo test --locked -p xai-grok-tools --lib -- read_file types::context opencode::write
 
       - name: Summarizing a full session
         run: |

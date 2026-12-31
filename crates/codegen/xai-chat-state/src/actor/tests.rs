@@ -507,6 +507,34 @@ async fn record_token_usage_emits_event() {
     assert_eq!(tokens, 1000);
 }
 
+/// The reply a compaction takes away does not count in what is left.
+#[tokio::test]
+async fn after_compaction_a_long_reply_is_not_counted_any_more() {
+    let h = TestHarness::new();
+    let system = || ConversationItem::system("x".repeat(20_000));
+    h.handle.replace_conversation(vec![system()]);
+    // The engine counts 10,000 for the prompt (the tools too) and 6,000 for the reply.
+    h.handle.record_token_usage(16_000);
+    h.handle
+        .record_last_turn_usage(xai_grok_sampling_types::TokenUsage {
+            prompt_tokens: 10_000,
+            completion_tokens: 6_000,
+            total_tokens: 16_000,
+            ..Default::default()
+        });
+    h.handle
+        .push_assistant_response(ConversationItem::assistant("y".repeat(24_000)));
+    h.handle.replace_conversation(vec![
+        system(),
+        ConversationItem::user("summary ".repeat(100)),
+    ]);
+    let after = h.handle.get_total_tokens().await;
+    assert!(
+        (10_000..11_500).contains(&after),
+        "about the prompt and a short summary: {after}"
+    );
+}
+
 #[tokio::test]
 async fn record_last_turn_usage_round_trip() {
     use xai_grok_sampling_types::TokenUsage;
