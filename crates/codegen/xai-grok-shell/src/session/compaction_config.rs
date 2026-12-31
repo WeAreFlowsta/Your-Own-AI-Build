@@ -166,6 +166,8 @@ pub(crate) struct CompactionConfig {
     pub auto_compact_suppressed: AtomicU8,
     /// A reply ran into the end of a small window in this session, so the advice to write in parts is repeated after condensing.
     pub reply_was_cut: AtomicBool,
+    /// The files this session read, the latest last. Condensing drops what they said.
+    pub files_read: RefCell<Vec<String>>,
     /// Locks the context window when `GROK_DEBUG_CONTEXT_WINDOW` is set.
     pub context_window_override: Option<std::num::NonZeroU64>,
     /// Shared with `SessionHandle::context_window_selection`.
@@ -187,6 +189,23 @@ pub(crate) struct CompactionConfig {
 }
 
 impl CompactionConfig {
+    /// Remember that this session read a file, named from the project folder when it is in there.
+    pub(crate) fn note_file_read(&self, cwd: &std::path::Path, path: &std::path::Path) {
+        let path = path.strip_prefix(cwd).unwrap_or(path);
+        // The session's own record of what was condensed lies outside the project.
+        let own_record = path.is_absolute()
+            && path
+                .components()
+                .any(|part| part.as_os_str() == "compaction");
+        let name = path.to_string_lossy().to_string();
+        if name.is_empty() || own_record {
+            return;
+        }
+        let mut read = self.files_read.borrow_mut();
+        read.retain(|earlier| *earlier != name);
+        read.push(name);
+    }
+
     /// Whether AUTO compaction is suppressed. The single gate shared by every
     /// automatic trigger so a doomed compact request can't re-fire on a
     /// sibling path; manual `/compact` stays exempt.

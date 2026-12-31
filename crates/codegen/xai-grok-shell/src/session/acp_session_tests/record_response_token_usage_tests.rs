@@ -426,6 +426,7 @@ async fn a_file_named_only_by_the_update_counts_as_edited() {
                 edited.into_iter().collect::<Vec<_>>(),
                 vec!["written.py".to_string()]
             );
+            assert_eq!(*actor.compaction.files_read.borrow(), ["read.py"]);
         })
         .await;
 }

@@ -1288,6 +1288,7 @@ pub(crate) fn test_compaction_config(
         count: std::sync::atomic::AtomicU64::new(0),
         auto_compact_suppressed: std::sync::atomic::AtomicU8::new(0),
         reply_was_cut: std::sync::atomic::AtomicBool::new(false),
+        files_read: Default::default(),
         previous_model: std::cell::Cell::new(None),
         compaction_mode: xai_chat_state::CompactionMode::Transcript,
         verbatim_input: true,

@@ -261,20 +261,23 @@ impl SessionActor {
     ) {
         self.close_rewind_window().await;
         // A streamed call is announced before its kind and its file are known; the update that follows carries both.
-        let edited: &[acp::ToolCallLocation] = match &update {
-            acp::SessionUpdate::ToolCall(call) if matches!(call.kind, acp::ToolKind::Edit) => {
-                &call.locations
-            }
-            acp::SessionUpdate::ToolCallUpdate(call)
-                if matches!(call.fields.kind, Some(acp::ToolKind::Edit)) =>
-            {
-                call.fields.locations.as_deref().unwrap_or_default()
-            }
-            _ => &[],
+        let (kind, files): (_, &[acp::ToolCallLocation]) = match &update {
+            acp::SessionUpdate::ToolCall(call) => (Some(call.kind), call.locations.as_slice()),
+            acp::SessionUpdate::ToolCallUpdate(call) => (
+                call.fields.kind,
+                call.fields.locations.as_deref().unwrap_or_default(),
+            ),
+            _ => (None, &[]),
         };
-        if !edited.is_empty() {
+        if matches!(kind, Some(acp::ToolKind::Read)) {
             let cwd = self.tool_context.cwd.as_path();
-            for loc in edited {
+            for loc in files {
+                self.compaction.note_file_read(cwd, &loc.path);
+            }
+        }
+        if matches!(kind, Some(acp::ToolKind::Edit)) {
+            let cwd = self.tool_context.cwd.as_path();
+            for loc in files {
                 let mut p = loc.path.clone();
                 if p.is_absolute() {
                     if let Ok(rel) = p.strip_prefix(cwd) {

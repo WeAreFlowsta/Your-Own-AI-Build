@@ -124,6 +124,33 @@ pub(super) fn written_files_on_disk(
         .collect()
 }
 
+/// The files the session read last and did not write itself, as far as they are still there.
+pub(super) fn read_files_out_of_view(
+    cwd: &std::path::Path,
+    read: &[String],
+    written: &std::collections::BTreeSet<String>,
+) -> Vec<String> {
+    read.iter()
+        .rev()
+        .filter(|path| !written.contains(*path) && cwd.join(path).is_file())
+        .take(FILES_NAMED)
+        .cloned()
+        .collect()
+}
+
+/// Condensing takes the text of every file that was read. Not told so, a model goes on writing what a file said as if it still saw it, and makes it up.
+pub(super) fn read_again_before_use(files: &[String]) -> String {
+    if files.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nYou read these files earlier, and what they say is no longer in front of you: {}. \
+         Before you write anything that comes from one of them, read that part of it again. \
+         Do not fill it in from memory or from a pattern.",
+        files.join(", ")
+    )
+}
+
 /// What a small window is told after condensing, once a reply in it was cut.
 /// It is the last thing the model reads, so it must not sound like a new order: told only how to write a long file, a model whose file is finished writes it again.
 pub(super) fn go_on_after_condensing(files: &[String], room_tokens: u64) -> String {
@@ -230,17 +257,19 @@ impl SessionActor {
         }
         if let Some(window) = self.small_window().await {
             let taken = self.chat_state_handle.get_estimated_total_tokens().await;
+            let cwd = self.tool_context.cwd.as_path();
+            let written = self.chat_state_handle.get_agent_edited_paths().await;
+            let out_of_view =
+                read_files_out_of_view(cwd, &self.compaction.files_read.borrow(), &written);
             // A message the person has just sent is not about the files written before it.
             let files = if worked_on {
-                let written = self.chat_state_handle.get_agent_edited_paths().await;
-                written_files_on_disk(self.tool_context.cwd.as_path(), written)
+                written_files_on_disk(cwd, written)
             } else {
                 Vec::new()
             };
-            self.push_system_reminder(&go_on_after_condensing(
-                &files,
-                window.saturating_sub(taken),
-            ));
+            let mut told = go_on_after_condensing(&files, window.saturating_sub(taken));
+            told.push_str(&read_again_before_use(&out_of_view));
+            self.push_system_reminder(&told);
         }
     }
 
@@ -424,6 +453,22 @@ mod tests {
         assert!(told.contains("at most 60 lines"));
         assert!(told.contains("say so and stop"));
         assert_eq!(go_on_after_condensing(&[], 4_900), parts_advice(4_900));
+    }
+
+    #[test]
+    fn after_condensing_the_files_it_read_are_named_as_out_of_view() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["items.txt", "a.md", "b.md", "c.md", "catalog.py"] {
+            std::fs::write(dir.path().join(name), "text").unwrap();
+        }
+        let read = ["items.txt", "a.md", "b.md", "gone.md", "c.md", "catalog.py"].map(String::from);
+        let written = std::collections::BTreeSet::from(["catalog.py".to_string()]);
+        // Not the file it writes, not a deleted one, and the latest first.
+        let named = read_files_out_of_view(dir.path(), &read, &written);
+        assert_eq!(named, ["c.md", "b.md", "a.md"]);
+        let told = read_again_before_use(&["items.txt".to_string()]);
+        assert!(told.contains("no longer in front of you: items.txt."));
+        assert_eq!(read_again_before_use(&[]), "");
     }
 
     #[test]
