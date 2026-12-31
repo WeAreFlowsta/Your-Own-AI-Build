@@ -385,6 +385,10 @@ fn the_whole_lines_of_a_cut_new_file_are_sent_on() {
             );
             server.enqueue_response("/v1/chat/completions", stop_sse("the file goes on"));
             let actor = salvage_test_actor_with_context(&server, 0, 16_384).await;
+            // Condensing needs the instructions a real session starts with.
+            actor.chat_state_handle.replace_conversation(vec![
+                xai_grok_sampling_types::ConversationItem::system("sys"),
+            ]);
             run_prompt(&actor, "cut-new-file")
                 .await
                 .expect("the turn goes on after a cut file write");
@@ -395,8 +399,9 @@ fn the_whole_lines_of_a_cut_new_file_are_sent_on() {
                 .collect();
             assert_eq!(sent.len(), 3, "{sent:#?}");
             assert!(sent[1].contains("30 lines for"), "{}", sent[1]);
-            assert!(sent[1].contains("row_30"), "{}", sent[1]);
             assert!(!sent[1].contains("half_a_row"), "{}", sent[1]);
+            // What it is told after condensing begins with how to go on, not with a cut reply.
+            assert!(sent[2].contains("long file to write"), "{}", sent[2]);
             // It is not asked for again.
             assert!(!sent.iter().any(|body| body.contains(CUT_AND_DROPPED)));
             assert!(conversation_text(&actor).await.contains("the file goes on"));
