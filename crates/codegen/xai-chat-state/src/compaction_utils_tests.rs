@@ -1178,6 +1178,26 @@ fn format_compact_summary_keeps_only_the_last_of_leaked_drafts() {
     assert!(kept.contains("the answer") && kept.contains("Shall I go on?"));
 }
 #[test]
+fn a_cut_summary_says_so_and_drops_the_copy_it_was_cut_in() {
+    let copied: String = (1..=170).map(|n| format!("item {n}\n")).collect();
+    let raw = format!("<summary>\n1. Request: write 400 items\n```python\n{copied}item 17");
+    let closed = close_cut_summary(&raw);
+    assert!(closed.contains("1. Request: write 400 items"));
+    assert!(closed.contains("item 5\n```"));
+    assert!(!closed.contains("item 6"));
+    assert!(closed.contains("cut short here"));
+    assert!(closed.ends_with("</summary>"));
+    assert!(format_compact_summary(&closed).starts_with("Summary:"));
+}
+#[test]
+fn a_cut_summary_keeps_its_words_and_a_whole_one_is_left_alone() {
+    let closed = close_cut_summary("<summary>\n```\nshort\n```\n7. Pending Tasks: items 301 to");
+    assert!(closed.contains("short\n```\n7. Pending Tasks: items 301 to"));
+    assert!(closed.contains("cut short here"));
+    let whole = "<summary>\n1. done\n</summary>";
+    assert_eq!(close_cut_summary(whole), whole);
+}
+#[test]
 fn format_compact_summary_only_summary() {
     let input = "<summary>\n1. Request: Do something\n</summary>";
     let result = format_compact_summary(input);

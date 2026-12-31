@@ -1442,7 +1442,12 @@ impl SessionActor {
                 }));
             }
         };
-        let generate_session_compact = compact_output.content.clone();
+        let generate_session_compact =
+            if compact_output.truncated && is_small_window(context_window) {
+                xai_chat_state::compaction_utils::close_cut_summary(&compact_output.content)
+            } else {
+                compact_output.content.clone()
+            };
         let user_message_prefix = self.build_user_message_prefix().await;
         let conversation = self.chat_state_handle.get_conversation().await;
         let (discovered_agents_md, all_skills_for_compaction, _edited_paths, mut state_context) =

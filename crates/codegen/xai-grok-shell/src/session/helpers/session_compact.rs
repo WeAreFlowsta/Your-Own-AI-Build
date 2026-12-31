@@ -251,6 +251,11 @@ pub(crate) fn is_small_window(context_window: u64) -> bool {
 /// How long the default prompt lets a summary be.
 const SUMMARY_LENGTH_SENTENCE: &str = "so aim for at most a few thousand words.";
 
+/// What [`detailed_compaction_prompt`] asks for about each file.
+const FULL_SNIPPETS_CLAUSE: &str = "and the relevant code — include full snippets of any code you wrote or changed (with the most recent edits in full), not just descriptions.";
+/// The same for a small window. Asked for full snippets, a small model copies the file it has just written, line by line, until the window is full, and the parts of the summary that say what is left are never written.
+const NAMED_NOT_COPIED_CLAUSE: &str = "and in a sentence or two what is in it and how far it goes (its last item, function or section). Do NOT copy the content of a file, and no code block longer than five lines: the files are on disk and will be read again.";
+
 /// Where [`detailed_compaction_prompt`] turns to how to answer.
 const NO_TOOLS_SENTENCE: &str = "IMPORTANT: Do NOT call or use any tools.";
 /// For a small window, whose session is summarized with work half done and results cut short.
@@ -273,6 +278,7 @@ pub(crate) fn build_compaction_prompt_for_window(
         &format!("{UNFINISHED_WORK_PARAGRAPH}\n\n{NO_TOOLS_SENTENCE}"),
         1,
     );
+    let prompt = prompt.replacen(FULL_SNIPPETS_CLAUSE, NAMED_NOT_COPIED_CLAUSE, 1);
     prompt.replacen(
         SUMMARY_LENGTH_SENTENCE,
         &format!(

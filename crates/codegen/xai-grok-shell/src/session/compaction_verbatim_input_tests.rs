@@ -135,6 +135,8 @@ fn a_small_window_asks_for_a_short_summary() {
     let small = build_compaction_prompt_for_window(None, false, 16_384);
     assert!(small.contains("under 900 words"));
     assert!(!small.contains("few thousand words"));
+    assert!(small.contains("Do NOT copy the content of a file"));
+    assert!(!small.contains("include full snippets"));
     let unfinished = small
         .find("name what is left under Pending Tasks")
         .expect("a small window is told to name what is left");

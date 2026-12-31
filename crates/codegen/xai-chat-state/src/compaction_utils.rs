@@ -925,6 +925,37 @@ fn after_leaked_thinking(raw: &str) -> String {
         format!("{last}\n</summary>")
     }
 }
+/// How much of a code block that ran to the end of a cut summary is kept.
+const CUT_BLOCK_LINES_KEPT: usize = 5;
+/// A summary that ran into the end of the window: close it and say that it is cut.
+/// What it had not come to yet is what is left to do, so a cut summary taken as whole reads like finished work.
+/// The code block it was cut in is a copy of a file that is on disk: only its first lines stay.
+pub fn close_cut_summary(raw: &str) -> String {
+    let raw = raw.trim_end();
+    if raw.contains("</summary>") {
+        return raw.to_string();
+    }
+    let fences: Vec<usize> = raw
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.trim_start().starts_with("```"))
+        .map(|(n, _)| n)
+        .collect();
+    let kept = match fences.last() {
+        Some(open) if fences.len() % 2 == 1 => {
+            let lines: Vec<&str> = raw.lines().collect();
+            let end = (open + 1 + CUT_BLOCK_LINES_KEPT).min(lines.len());
+            format!(
+                "{}\n```\n(The rest of this copy is left out. The file is on disk.)",
+                lines.get(..end).unwrap_or(&lines).join("\n")
+            )
+        }
+        _ => raw.to_string(),
+    };
+    format!(
+        "{kept}\n\nThis summary was cut short here: what is done and what is left could not be written. Do not take the task as complete, and do not trust a count given above. Read the files on disk to see how far the work has come, then go on from there.\n</summary>"
+    )
+}
 /// Peel leading drafting scratchpad off an extracted `<summary>` block.
 /// A markdown "**Analysis**" header has no opening tag; drop through the last `</analysis>`.
 /// Skip the peel when the block already starts with a numbered section, so an echo cannot truncate.
