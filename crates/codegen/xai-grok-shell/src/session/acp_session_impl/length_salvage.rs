@@ -134,7 +134,7 @@ pub(super) fn go_on_after_condensing(files: &[String], room_tokens: u64) -> Stri
         "The request above is not new: it has been worked on for a while. \
          What is on disk now, read just before this note:\n{}\n\
          This counts more than the summary. If everything asked for is there, say so and stop. \
-         If not, add only what is missing after that last line with an edit, at most {} lines in each call. \
+         If not, add only what is missing: an edit that finds that last line and puts the new lines after it, at most {} lines in each call. \
          Writing the file again replaces everything in it.",
         files.join("\n"),
         lines_in_a_part(room_tokens)

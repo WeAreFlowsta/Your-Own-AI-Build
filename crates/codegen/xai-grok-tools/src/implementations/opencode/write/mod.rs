@@ -39,7 +39,32 @@ pub struct WriteInput {
 /// A write that would drop at least this many lines from the end of a file is looked at.
 const LOST_LINES_MIN: usize = 20;
 
-/// Why this write is refused: it holds only the first lines of the file that is there, and would delete the rest.
+/// Is `next` the line that follows `line` in a numbered list: alike but for their numbers, the first that differs one higher?
+/// The next part of a long list, sent as if it were the whole file, begins this way.
+fn is_the_next_line(line: &str, next: &str) -> bool {
+    let is_digit = |c: char| c.is_ascii_digit();
+    let words = |text: &str| -> Vec<String> {
+        text.split(is_digit)
+            .filter(|part| !part.is_empty())
+            .map(String::from)
+            .collect()
+    };
+    let numbers = |text: &str| -> Vec<u64> {
+        text.split(|c: char| !is_digit(c))
+            .filter_map(|part| part.parse().ok())
+            .collect()
+    };
+    let (before, after) = (numbers(line), numbers(next));
+    words(line) == words(next)
+        && before.len() == after.len()
+        && before
+            .iter()
+            .zip(&after)
+            .find(|(a, b)| a != b)
+            .is_some_and(|(a, b)| a.checked_add(1) == Some(*b))
+}
+
+/// Why this write is refused: it holds only the first lines of the file that is there, or only the lines that come after them, and would delete the rest.
 ///
 /// A model that writes a long file in parts can lose track of what it has written, most of all after its session was condensed.
 /// It then starts at the top again and replaces the parts that were done with a shorter first one.
@@ -52,6 +77,19 @@ pub(crate) fn starts_the_file_again(old: &str, new: &str) -> Option<String> {
             .collect()
     };
     let (there, sent) = (filled(old), filled(new));
+    // The top of the file can be sent again before the next part.
+    let same_top = there.iter().zip(&sent).take_while(|(a, b)| a == b).count();
+    if let (Some(end), Some(first)) = (there.last(), sent.get(same_top))
+        && there.len() - same_top >= LOST_LINES_MIN
+        && is_the_next_line(end, first)
+    {
+        let end: String = end.chars().take(200).collect();
+        return Some(format!(
+            "Not written, and nothing was changed: these lines come after the {} that are in the file, and writing them as the whole file would delete those. \
+             Add them with an edit: find the last line of the file and put the new lines after it. The last line is:\n{end}",
+            there.len()
+        ));
+    }
     if sent.is_empty() || there.len() < sent.len() + LOST_LINES_MIN {
         return None;
     }
@@ -375,6 +413,15 @@ mod tests {
         assert!(starts_the_file_again(&there, &items(2..=20)).is_none());
         assert!(starts_the_file_again(&there, "").is_none());
         assert!(starts_the_file_again("", &there).is_none());
+        // The next part sent as the whole file, with the top of the file and without it.
+        let next = items(71..=130);
+        let bare = next.trim_start_matches("ITEMS = {}\n\n");
+        for part in [next.as_str(), bare] {
+            let why = starts_the_file_again(&there, part).expect("the next part");
+            assert!(why.contains("after the 71 that are in the file"), "{why}");
+        }
+        assert!(starts_the_file_again(&there, &items(72..=130)).is_none());
+        assert!(starts_the_file_again(&items(1..=5), &items(6..=10)).is_none());
     }
 
     #[tokio::test]
