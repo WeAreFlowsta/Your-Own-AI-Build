@@ -385,10 +385,10 @@ fn the_whole_lines_of_a_cut_new_file_are_sent_on() {
             );
             server.enqueue_response("/v1/chat/completions", stop_sse("the file goes on"));
             let actor = salvage_test_actor_with_context(&server, 0, 16_384).await;
-            // The instructions of a real session: about the 9,000 tokens the engine counts for the prompt.
+            // Instructions as long as a real session's; with the tools, the engine counts 9,000 tokens for the prompt.
             // The reply took the other 7,000. Counted as if they were still there, the session is condensed again and again.
             actor.chat_state_handle.replace_conversation(vec![
-                xai_grok_sampling_types::ConversationItem::system("instruct ".repeat(3_600)),
+                xai_grok_sampling_types::ConversationItem::system("instruct ".repeat(1_000)),
             ]);
             run_prompt(&actor, "cut-new-file")
                 .await
