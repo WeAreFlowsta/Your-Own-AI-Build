@@ -260,11 +260,21 @@ impl SessionActor {
         is_replay: bool,
     ) {
         self.close_rewind_window().await;
-        if let acp::SessionUpdate::ToolCall(tool_call) = &update
-            && matches!(tool_call.kind, acp::ToolKind::Edit)
-        {
+        // A streamed call is announced before its kind and its file are known; the update that follows carries both.
+        let edited: &[acp::ToolCallLocation] = match &update {
+            acp::SessionUpdate::ToolCall(call) if matches!(call.kind, acp::ToolKind::Edit) => {
+                &call.locations
+            }
+            acp::SessionUpdate::ToolCallUpdate(call)
+                if matches!(call.fields.kind, Some(acp::ToolKind::Edit)) =>
+            {
+                call.fields.locations.as_deref().unwrap_or_default()
+            }
+            _ => &[],
+        };
+        if !edited.is_empty() {
             let cwd = self.tool_context.cwd.as_path();
-            for loc in &tool_call.locations {
+            for loc in edited {
                 let mut p = loc.path.clone();
                 if p.is_absolute() {
                     if let Ok(rel) = p.strip_prefix(cwd) {

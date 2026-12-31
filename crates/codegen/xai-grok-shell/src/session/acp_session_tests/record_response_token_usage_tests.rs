@@ -393,3 +393,39 @@ async fn stashes_per_turn_usage_in_chat_state() {
         })
         .await;
 }
+
+/// A streamed call is announced with no kind and no file; the update that follows names both.
+/// Listening to the first alone, a session never knew which files it had written.
+#[tokio::test(flavor = "current_thread")]
+async fn a_file_named_only_by_the_update_counts_as_edited() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (gateway_tx, _gateway_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (persistence_tx, _persistence_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (actor, _event_rx) =
+                create_test_actor_ex(0, 16_384, 85, gateway_tx, persistence_tx).await;
+            for (kind, path) in [
+                (acp::ToolKind::Read, "/tmp/read.py"),
+                (acp::ToolKind::Edit, "/tmp/written.py"),
+            ] {
+                actor
+                    .send_update(
+                        acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+                            acp::ToolCallId::new("call"),
+                            acp::ToolCallUpdateFields::new()
+                                .kind(kind)
+                                .locations(vec![acp::ToolCallLocation::new(path)]),
+                        )),
+                        None,
+                    )
+                    .await;
+            }
+            let edited = actor.chat_state_handle.get_agent_edited_paths().await;
+            assert_eq!(
+                edited.into_iter().collect::<Vec<_>>(),
+                vec!["written.py".to_string()]
+            );
+        })
+        .await;
+}

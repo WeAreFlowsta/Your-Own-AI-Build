@@ -63,16 +63,81 @@ pub(super) fn has_cut_tool_call(tool_calls: &[ToolCall]) -> bool {
     })
 }
 
+/// Half the room for one call, at about 40 tokens a line: a line of code with a comment takes that many.
+fn lines_in_a_part(room_tokens: u64) -> u64 {
+    (room_tokens / 80).clamp(20, 100) / 10 * 10
+}
+
 /// How to write a long file with this much room left.
 /// It speaks of the file that is there first: told only to "write the first lines", a model starts a half-written file again and loses what it had.
 pub(super) fn parts_advice(room_tokens: u64) -> String {
-    // Half the room for one call, at about 40 tokens a line: a line of code with a comment takes that many.
-    let lines = (room_tokens / 80).clamp(20, 100) / 10 * 10;
+    let lines = lines_in_a_part(room_tokens);
     format!(
         "Write a long file in parts of {lines} lines or fewer, one part in each call. \
          If the file is already there, keep what is in it: read its last lines and add only what is missing with an edit. \
          Writing the file again replaces everything in it. \
          If it is not there yet, write the first part, then add each next part with an edit."
+    )
+}
+
+/// How many of the files a session wrote are named after condensing: the ones it wrote last.
+const FILES_NAMED: usize = 3;
+/// A file over this size is named without its length and its end.
+const FILE_READ_MAX_BYTES: u64 = 2_000_000;
+
+/// One line on each file the session wrote last: how long it is and how it ends, read from the disk.
+/// A small model's own summary gets this wrong in both directions, and it then stops half way or starts the file again.
+pub(super) fn written_files_on_disk(
+    cwd: &std::path::Path,
+    paths: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    let mut files: Vec<_> = paths
+        .into_iter()
+        .filter_map(|path| {
+            let meta = std::fs::metadata(cwd.join(&path)).ok()?;
+            meta.is_file()
+                .then(|| (meta.modified().ok(), meta.len(), path))
+        })
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files
+        .into_iter()
+        .take(FILES_NAMED)
+        .map(|(_, bytes, path)| {
+            let text = (bytes <= FILE_READ_MAX_BYTES)
+                .then(|| std::fs::read_to_string(cwd.join(&path)).ok())
+                .flatten();
+            let Some(text) = text else {
+                return format!("- {path}: {bytes} bytes");
+            };
+            match text.lines().rfind(|line| !line.trim().is_empty()) {
+                Some(last) => {
+                    let end: String = last.chars().take(160).collect();
+                    format!(
+                        "- {path}: {} lines, ending with: {end}",
+                        text.lines().count()
+                    )
+                }
+                None => format!("- {path}: empty"),
+            }
+        })
+        .collect()
+}
+
+/// What a small window is told after condensing, once a reply in it was cut.
+/// It is the last thing the model reads, so it must not sound like a new order: told only how to write a long file, a model whose file is finished writes it again.
+pub(super) fn go_on_after_condensing(files: &[String], room_tokens: u64) -> String {
+    if files.is_empty() {
+        return parts_advice(room_tokens);
+    }
+    format!(
+        "The request above is not new: it has been worked on for a while. \
+         What is on disk now, read just before this note:\n{}\n\
+         This counts more than the summary. If everything asked for is there, say so and stop. \
+         If not, add only what is missing after that last line with an edit, at most {} lines in each call. \
+         Writing the file again replaces everything in it.",
+        files.join("\n"),
+        lines_in_a_part(room_tokens)
     )
 }
 
@@ -154,7 +219,7 @@ impl SessionActor {
         Ok(())
     }
 
-    /// Condensing drops what the model was told after a cut reply, and it then sends the whole file at once again: say it again.
+    /// Condensing drops what the model was told after a cut reply, and it then sends the whole file at once again: say it again, with how far the files on disk go.
     pub(crate) async fn repeat_parts_advice_after_condensing(&self) {
         if !self
             .compaction
@@ -165,7 +230,12 @@ impl SessionActor {
         }
         if let Some(window) = self.small_window().await {
             let taken = self.chat_state_handle.get_estimated_total_tokens().await;
-            self.push_system_reminder(&parts_advice(window.saturating_sub(taken)));
+            let written = self.chat_state_handle.get_agent_edited_paths().await;
+            let files = written_files_on_disk(self.tool_context.cwd.as_path(), written);
+            self.push_system_reminder(&go_on_after_condensing(
+                &files,
+                window.saturating_sub(taken),
+            ));
         }
     }
 
@@ -332,6 +402,23 @@ mod tests {
         assert!(cut_reply_reminder(0).contains("parts of 20 lines"));
         assert!(cut_reply_reminder(4_900).contains("parts of 60 lines"));
         assert!(cut_reply_reminder(60_000).contains("parts of 100 lines"));
+    }
+
+    #[test]
+    fn after_condensing_the_files_on_disk_say_how_far_the_work_is() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("catalog.py"), "ITEMS = {}\nlast = 1\n\n").unwrap();
+        std::fs::write(dir.path().join("empty.py"), "").unwrap();
+        let written = ["catalog.py", "empty.py", "deleted.py"].map(String::from);
+        let files = written_files_on_disk(dir.path(), written);
+        assert_eq!(files.len(), 2, "a deleted file is not named: {files:?}");
+        assert!(files.contains(&"- catalog.py: 3 lines, ending with: last = 1".to_string()));
+        assert!(files.contains(&"- empty.py: empty".to_string()));
+        let told = go_on_after_condensing(&files, 4_900);
+        assert!(told.contains("ending with: last = 1"));
+        assert!(told.contains("at most 60 lines"));
+        assert!(told.contains("say so and stop"));
+        assert_eq!(go_on_after_condensing(&[], 4_900), parts_advice(4_900));
     }
 
     #[test]
