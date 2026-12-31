@@ -3066,7 +3066,7 @@ impl SessionActor {
                     turn_parked,
                 )
                 .await;
-            let (response, latency) = match model_sampler_outcome {
+            let (mut response, latency) = match model_sampler_outcome {
                 Ok(SamplerTurnOutcome::Response(r, latency)) => {
                     salvage.response_arrived();
                     (r, latency)
@@ -3485,31 +3485,40 @@ impl SessionActor {
             }
             // The end of a small window can fall inside a tool call, which then arrives as a finished one with half its arguments.
             // Passed on, it comes back to the model as broken JSON to fix, and the same long file is written again with less room.
-            if let Some(usage) = response.usage.as_ref()
+            let mut kept_lines = None;
+            if let Some((prompt_tokens, total_tokens)) = response
+                .usage
+                .as_ref()
+                .map(|usage| (usage.prompt_tokens, usage.total_tokens))
                 && super::length_salvage::has_cut_tool_call(&tool_calls)
                 && let Some(context_window) = self.small_window().await
-                && super::length_salvage::ran_into_the_end(
-                    u64::from(usage.total_tokens),
-                    context_window,
-                )
+                && super::length_salvage::ran_into_the_end(u64::from(total_tokens), context_window)
             {
-                if cut_replies >= super::length_salvage::CUT_REPLY_RETRIES
-                    || cut_replies_in_prompt >= super::length_salvage::CUT_REPLIES_PER_PROMPT
-                {
-                    self.tool_context.fail_task_output_usage_closed();
-                    return Err(self.fail_turn_length_salvage_exhausted().await);
+                if cut_replies_in_prompt < super::length_salvage::CUT_REPLIES_PER_PROMPT {
+                    kept_lines = self.keep_whole_lines(&mut response);
                 }
-                cut_replies += 1;
-                cut_replies_in_prompt += 1;
-                // The reply is not kept, so neither is the room it took.
-                self.chat_state_handle
-                    .record_token_usage(u64::from(usage.prompt_tokens));
-                self.make_room_after_cut_reply(cut_replies, context_window)
-                    .await?;
-                turn_phases.record_sampling_retries(1);
-                self.turn_phases.discard_uncommitted_first_token();
-                self.turn_phases.discard_uncommitted_first_meaningful();
-                continue;
+                if kept_lines.is_some() {
+                    tool_calls = response.tool_calls().to_vec();
+                    cut_replies_in_prompt += 1;
+                } else {
+                    if cut_replies >= super::length_salvage::CUT_REPLY_RETRIES
+                        || cut_replies_in_prompt >= super::length_salvage::CUT_REPLIES_PER_PROMPT
+                    {
+                        self.tool_context.fail_task_output_usage_closed();
+                        return Err(self.fail_turn_length_salvage_exhausted().await);
+                    }
+                    cut_replies += 1;
+                    cut_replies_in_prompt += 1;
+                    // The reply is not kept, so neither is the room it took.
+                    self.chat_state_handle
+                        .record_token_usage(u64::from(prompt_tokens));
+                    self.make_room_after_cut_reply(cut_replies, context_window)
+                        .await?;
+                    turn_phases.record_sampling_retries(1);
+                    self.turn_phases.discard_uncommitted_first_token();
+                    self.turn_phases.discard_uncommitted_first_meaningful();
+                    continue;
+                }
             }
             cut_replies = 0;
             metrics_drop_guard.record_model_response(tool_calls.len());
@@ -3894,6 +3903,15 @@ impl SessionActor {
                     continue;
                 }
                 _ => {}
+            }
+            // Said before condensing, so the summary does not call the file complete.
+            if let Some(kept) = kept_lines.take()
+                && let Some(window) = self.small_window().await
+            {
+                self.push_system_reminder(&super::length_salvage::kept_lines_reminder(
+                    &kept,
+                    window / 3,
+                ));
             }
             let next_turn = tool_turn_count + 1;
             if let Some(limit) = self.max_turns

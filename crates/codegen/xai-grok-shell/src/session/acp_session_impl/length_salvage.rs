@@ -63,6 +63,78 @@ pub(super) fn has_cut_tool_call(tool_calls: &[ToolCall]) -> bool {
     })
 }
 
+/// Fewer whole lines than this are not worth keeping from a cut call.
+const KEPT_LINES_MIN: usize = 10;
+
+/// What is left of a cut call that was writing a file: its whole lines, as a call that is complete.
+#[derive(Debug, PartialEq)]
+pub(super) struct KeptLines {
+    pub path: String,
+    pub arguments: String,
+    pub lines: usize,
+}
+
+/// The whole lines of a file write that ran into the end of the window.
+/// On a slow computer the cut reply is minutes of work, and a small model asked for less often sends the whole file again.
+///
+/// Only where half of it does no harm: a file that is not there yet, or lines added after the end of one that is.
+/// Half a rewrite of a file, or half an edit inside one, would leave it broken. `read` gives the text of a file, or `None` when there is none.
+pub(super) fn whole_lines_of_a_cut_write(
+    call: &ToolCall,
+    read: impl Fn(&str) -> Option<String>,
+) -> Option<KeptLines> {
+    let raw = call.arguments.as_ref();
+    let end = raw.rmatch_indices("\\n").map(|(at, _)| at).find(|at| {
+        // `\\n` is a backslash and an n, not the end of a line.
+        let slashes = raw[..*at].bytes().rev().take_while(|b| *b == b'\\').count();
+        slashes % 2 == 0
+    })?;
+    let mut fields: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&format!("{}\"}}", &raw[..end])).ok()?;
+    let path = fields.get("file_path")?.clone();
+    let there = read(&path);
+    let lines = match (
+        fields.get("content"),
+        fields.get("old_string"),
+        fields.get("new_string"),
+    ) {
+        (Some(content), None, None) if there.is_none() => content.lines().count(),
+        (None, Some(old), Some(new)) => {
+            let at_the_end = !old.trim().is_empty()
+                && new.starts_with(old.as_str())
+                && there?.trim_end().ends_with(old.trim_end());
+            if !at_the_end {
+                return None;
+            }
+            new[old.len()..]
+                .lines()
+                .filter(|line| !line.is_empty())
+                .count()
+        }
+        _ => return None,
+    };
+    if let Some(content) = fields.get_mut("content") {
+        content.push('\n');
+    }
+    (lines >= KEPT_LINES_MIN).then(|| KeptLines {
+        arguments: serde_json::json!(fields).to_string(),
+        path,
+        lines,
+    })
+}
+
+/// What the model is told after the whole lines of its cut call were sent on.
+pub(super) fn kept_lines_reminder(kept: &KeptLines, room_tokens: u64) -> String {
+    format!(
+        "Your last call was cut off because it was too long for the room left. Only its whole lines were sent on: {} lines for {}. \
+         What came after them is not in the file. If more belongs in it, add that with an edit after its last line, at most {} lines in each call. \
+         Writing the file again replaces everything in it.",
+        kept.lines,
+        kept.path,
+        lines_in_a_part(room_tokens)
+    )
+}
+
 /// Half the room for one call, at about 40 tokens a line: a line of code with a comment takes that many.
 fn lines_in_a_part(room_tokens: u64) -> u64 {
     (room_tokens / 80).clamp(20, 100) / 10 * 10
@@ -212,6 +284,35 @@ impl SessionActor {
         let config = self.chat_state_handle.get_sampling_config().await?;
         let window = config.context_window.get();
         is_small_window(window).then_some(window)
+    }
+
+    /// Put the whole lines of a cut file write in the place of the call that was cut, when there are any to keep.
+    pub(super) fn keep_whole_lines(
+        &self,
+        response: &mut xai_grok_sampling_types::ConversationResponse,
+    ) -> Option<KeptLines> {
+        let cwd = self.tool_context.cwd.as_path();
+        let display_cwd = self.display_cwd.get().map(std::path::Path::new);
+        let call = response.assistant_mut()?.tool_calls.last_mut()?;
+        if !has_cut_tool_call(std::slice::from_ref(call)) {
+            return None;
+        }
+        let kept = whole_lines_of_a_cut_write(call, |path| {
+            let path = xai_grok_tools::types::resources::resolve_model_path(cwd, display_cwd, path);
+            // A file that is there but cannot be read as text is still there.
+            path.exists()
+                .then(|| std::fs::read_to_string(&path).unwrap_or_default())
+        })?;
+        call.arguments = kept.arguments.as_str().into();
+        self.compaction
+            .reply_was_cut
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        xai_grok_telemetry::unified_log::info(
+            "shell.turn.cut_write_kept",
+            Some(self.session_info.id.0.as_ref()),
+            Some(serde_json::json!({ "lines": kept.lines })),
+        );
+        Some(kept)
     }
 
     /// Get ready to ask again after a reply that ran into the end of a small window: say so, give room back when there is any to give, and tell the model to send less.
@@ -461,6 +562,65 @@ mod tests {
         // Two objects in one call, or a slip in the middle: broken, not cut.
         assert!(!has_cut_tool_call(&[call("{\"a\": 1}{\"a\": 2}")]));
         assert!(!has_cut_tool_call(&[call("{\"a\": oops}")]));
+    }
+
+    #[test]
+    fn the_whole_lines_of_a_cut_write_are_kept_where_half_does_no_harm() {
+        let part = |from: u32, to: u32| -> String {
+            (from..=to).map(|n| format!("row {n} \\ \"x\"\n")).collect()
+        };
+        // Cut in the middle of a line, as the engine sends it: the JSON is not closed.
+        let cut = |fields: &[(&str, &str)]| {
+            let whole = serde_json::to_string(
+                &fields
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect::<indexmap::IndexMap<_, _>>(),
+            )
+            .unwrap();
+            call(whole.strip_suffix("\"}").unwrap())
+        };
+        let arguments = |kept: &KeptLines| -> serde_json::Value {
+            serde_json::from_str(&kept.arguments).expect("a complete call")
+        };
+
+        let text = format!("{}row 13 \\", part(1, 12));
+        let new_file = cut(&[("file_path", "a.py"), ("content", &text)]);
+        assert!(has_cut_tool_call(std::slice::from_ref(&new_file)));
+        let kept = whole_lines_of_a_cut_write(&new_file, |_| None).expect("a new file");
+        assert_eq!((kept.path.as_str(), kept.lines), ("a.py", 12));
+        assert_eq!(arguments(&kept)["content"], part(1, 12));
+        // It is there already: half of it would take the other half away.
+        assert_eq!(
+            whole_lines_of_a_cut_write(&new_file, |_| Some(String::new())),
+            None
+        );
+        // Too little to be worth it.
+        let short = cut(&[("file_path", "a.py"), ("content", "one\ntwo\nthr")]);
+        assert_eq!(whole_lines_of_a_cut_write(&short, |_| None), None);
+
+        let there = part(1, 12);
+        let last = there.lines().last().unwrap();
+        let more = format!("{last}\n{}row 3", part(13, 32));
+        let added = cut(&[
+            ("file_path", "a.py"),
+            ("old_string", last),
+            ("new_string", &more),
+        ]);
+        let kept = whole_lines_of_a_cut_write(&added, |_| Some(there.clone())).expect("added");
+        assert_eq!(kept.lines, 20);
+        let new = arguments(&kept)["new_string"].as_str().unwrap().to_string();
+        assert!(new.starts_with(last) && new.ends_with("row 32 \\ \"x\""));
+        // The same edit in the middle of the file.
+        let longer = format!("{there}the rest\n");
+        assert_eq!(
+            whole_lines_of_a_cut_write(&added, |_| Some(longer.clone())),
+            None
+        );
+        // The end of a line that is written with a backslash and an n is not the end of a line.
+        let one_line = "a\\n".repeat(40);
+        let no_lines = cut(&[("file_path", "a.py"), ("content", &one_line)]);
+        assert_eq!(whole_lines_of_a_cut_write(&no_lines, |_| None), None);
     }
 
     #[test]

@@ -261,8 +261,16 @@ fn default_agent_gate_off_hard_fails_on_length() {
 }
 /// Distinctive fragment of what the model is told after a reply that ran into the end of a small window.
 const CUT_MARKER: &str = "too long for the room left";
+/// The same, only when nothing of it was kept.
+const CUT_AND_DROPPED: &str = "none of it was kept";
 /// A `write` call that stops in the middle of its arguments, in a reply that filled the window.
 fn cut_write_sse(total_tokens: u32) -> ScriptedResponse {
+    cut_call_sse(
+        total_tokens,
+        "{\"path\": \"backup.py\", \"content\": \"import half_a_file",
+    )
+}
+fn cut_call_sse(total_tokens: u32, arguments: &str) -> ScriptedResponse {
     let chunk = |delta: serde_json::Value, finish: Option<&str>, usage: serde_json::Value| {
         SseEvent::data(
             serde_json::json!({
@@ -282,7 +290,7 @@ fn cut_write_sse(total_tokens: u32) -> ScriptedResponse {
                 "role": "assistant",
                 "tool_calls": [{
                     "index": 0, "id": "call_cut", "type": "function",
-                    "function": { "name": "write", "arguments": "{\"path\": \"backup.py\", \"content\": \"import half_a_file" }
+                    "function": { "name": "write", "arguments": arguments }
                 }]
             }),
             None,
@@ -352,6 +360,46 @@ fn a_file_write_cut_in_half_is_not_called_broken_json() {
                 "the half is not kept: {text}"
             );
             assert!(!text.contains("invalid JSON"), "{text}");
+        });
+    });
+}
+/// Minutes of writing are not thrown away for a half line at the end: a new file gets its whole lines, and the model is told where they stop.
+#[test]
+fn the_whole_lines_of_a_cut_new_file_are_sent_on() {
+    block_on_session(|| {
+        current_thread_local(async {
+            let dir = tempfile::tempdir().unwrap();
+            let lines: String = (1..=30).map(|n| format!("row_{n}\n")).collect();
+            let path = serde_json::json!(dir.path().join("new.py")).to_string();
+            let content = serde_json::json!(format!("{lines}half_a_row")).to_string();
+            let cut = format!(
+                "{{\"file_path\": {path}, \"content\": {}",
+                content.strip_suffix('"').unwrap()
+            );
+            let server = MockInferenceServer::start().await.expect("mock server");
+            server.enqueue_response("/v1/chat/completions", cut_call_sse(16_383, &cut));
+            // The window is full, so the session is condensed before it goes on.
+            server.enqueue_response(
+                "/v1/chat/completions",
+                stop_sse(&"Summary of prior work. ".repeat(30)),
+            );
+            server.enqueue_response("/v1/chat/completions", stop_sse("the file goes on"));
+            let actor = salvage_test_actor_with_context(&server, 0, 16_384).await;
+            run_prompt(&actor, "cut-new-file")
+                .await
+                .expect("the turn goes on after a cut file write");
+            let sent: Vec<String> = server
+                .request_bodies()
+                .iter()
+                .map(|body| body.to_string())
+                .collect();
+            assert_eq!(sent.len(), 3, "{sent:#?}");
+            assert!(sent[1].contains("30 lines for"), "{}", sent[1]);
+            assert!(sent[1].contains("row_30"), "{}", sent[1]);
+            assert!(!sent[1].contains("half_a_row"), "{}", sent[1]);
+            // It is not asked for again.
+            assert!(!sent.iter().any(|body| body.contains(CUT_AND_DROPPED)));
+            assert!(conversation_text(&actor).await.contains("the file goes on"));
         });
     });
 }
