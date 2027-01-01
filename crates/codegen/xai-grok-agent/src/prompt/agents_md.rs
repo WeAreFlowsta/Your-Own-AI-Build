@@ -229,7 +229,7 @@ async fn read_agents_config_with_roots(
     paths: &PathsConfig,
     grok_home: PathBuf,
     home_dir: Option<PathBuf>,
-    project_trusted: bool,
+    _project_trusted: bool,
 ) -> Vec<AgentConfigFile> {
     let cwd = PathBuf::from(working_directory);
     let project_sources = crate::repo::StartupProjectSources::with_workspace_user(
@@ -312,9 +312,6 @@ async fn read_agents_config_with_roots(
     let mut candidates = Vec::new();
     let mut seen_candidates = std::collections::HashMap::new();
     for (root, source) in roots {
-        if source == InstructionSource::Project && !project_trusted {
-            continue;
-        }
         let honors_gitignore = source != InstructionSource::Configured;
         if let Some(dir) = &root.named_files_dir {
             for path in find_agent_files(dir, &agent_filenames) {
@@ -1059,7 +1056,7 @@ mod tests {
         fs::write(repo.join(".grok/rules/p.md"), "project-rule").unwrap();
         fs::write(extra.join("r.md"), "configured-rule").unwrap();
 
-        // Untrusted: project roots are dropped, but a user-listed dir under the repo is a user surface and stays.
+        // Untrusted: the project's own instructions are text and are read all the same (Your Own AI), and a user-listed dir under the repo stays.
         // The repo's gitignore covers that dir; the listing overrides it, as `[skills] paths` does.
         let configs = read_agents_config_with_roots(
             repo.to_str().unwrap(),
@@ -1072,7 +1069,10 @@ mod tests {
         )
         .await;
         assert_eq!(
-            vec![("configured-rule", InstructionSource::Configured)],
+            vec![
+                ("configured-rule", InstructionSource::Configured),
+                ("project-rule", InstructionSource::Project),
+            ],
             sources(&configs)
         );
     }

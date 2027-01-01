@@ -116,9 +116,20 @@ fn is_durably_trusted(feature_enabled: bool, inputs: &DecideInputs) -> bool {
     !feature_enabled || inputs.store_trusted
 }
 
-/// True for a binary built without a `GROK_VERSION` stamp.
+/// Your Own AI: set once by the program itself, which is built without a version stamp.
+static ASKED_FOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What a folder brings along is held back until the person allows it, also in a build without a stamp.
+pub fn hold_back_what_folders_bring() {
+    ASKED_FOR.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// True for a binary built without a `GROK_VERSION` stamp that did not ask for the check either.
 /// That binary trusts every folder without reading the trust store.
 pub fn folder_trust_inert() -> bool {
+    if ASKED_FOR.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
     if std::env::var(xai_grok_version::TEST_VERSION_ENV).is_ok() {
         return false;
     }

@@ -16,6 +16,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use tracing::warn;
+
 use crate::diff::patch_lines;
 use crate::events::{HunkEvent, HunkRemovalReason};
 use crate::types::{Hunk, HunkAction, HunkActionError, HunkId, HunkLineInfo, HunkSource};
@@ -377,6 +379,11 @@ impl HunkTrackerActor {
         let mut affected_hunk_ids = Vec::new();
 
         for (path, hunks) in files_with_hunks {
+            if matches!(action, HunkAction::Reject) && !self.is_as_known(path).await {
+                // Somebody wrote it after it was last read: undoing would take that away.
+                warn!("undo leaves a file alone that changed in the meantime");
+                continue;
+            }
             // Process all hunks for this file in one go
             for hunk in hunks {
                 // Update session stats
@@ -493,6 +500,20 @@ impl HunkTrackerActor {
         }
 
         Ok(())
+    }
+
+    /// Is the file on disk what this tracker holds as its content now?
+    async fn is_as_known(&self, path: &Path) -> bool {
+        let Some(state) = self.file_states.get(path) else {
+            return true;
+        };
+        match &state.current_content {
+            FileContentState::Full(known) => tokio::fs::read(path)
+                .await
+                .is_ok_and(|now| now == known.as_bytes()),
+            FileContentState::Missing => tokio::fs::symlink_metadata(path).await.is_err(),
+            _ => true,
+        }
     }
 
     /// Reject multiple hunks for a file atomically.

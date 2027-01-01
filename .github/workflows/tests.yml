@@ -79,6 +79,16 @@ jobs:
       - name: Permission rules
         run: cargo test --locked -p xai-grok-permission-rules
 
+      - name: What a folder brings along waits for an answer
+        run: |
+          python3 .github/scripts/folder-extras.py target/debug/your-own-ai-build
+          cargo test --locked -p xai-grok-workspace --lib -- folder_trust
+          cargo test --locked -p xai-grok-agent --lib -- agents_md
+          cargo test --locked -p xai-grok-shell --lib -- agent::folder_trust
+
+      - name: Undo of a turn's changes
+        run: cargo test --locked -p xai-hunk-tracker
+
       - name: Permissions that are kept, taken back and always asked about
         run: |
           cargo test --locked -p xai-grok-workspace --lib -- permission::

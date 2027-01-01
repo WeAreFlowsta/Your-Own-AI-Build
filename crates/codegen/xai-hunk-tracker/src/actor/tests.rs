@@ -4717,3 +4717,36 @@ async fn hunks_survive_rebase_and_refresh_all_baselines() {
         "unchanged git state must skip"
     );
 }
+
+/// A file somebody wrote after the tracker last read it is left alone, whole; the others are put back.
+#[tokio::test]
+async fn undo_leaves_a_file_alone_that_changed_behind_its_back() {
+    let mut harness = TestHarness::new();
+    harness.write_baseline("win.txt", "one\r\ntwo\r\nthree\r\n");
+    harness.write_baseline("mine.txt", "one\ntwo\n");
+    harness.agent_write("win.txt", "one\r\nTWO\r\nthree\r\n", 0);
+    harness.agent_write("mine.txt", "one\nTWO\n", 0);
+    harness.agent_write("letter.md", "Dear all\n", 0);
+    harness.settle().await;
+
+    // No watcher tells this tracker about it, as in a folder that is not watched.
+    let folder = harness.working_dir.clone();
+    let at = |name: &str| folder.join(name);
+    std::fs::write(at("mine.txt"), "one\nTWO\nand an hour of my own\n").unwrap();
+    std::fs::write(at("letter.md"), "Dear all, rewritten\n").unwrap();
+
+    harness.handle.all_action(HunkAction::Reject).await.unwrap();
+    harness.settle().await;
+    assert_eq!(
+        std::fs::read(at("win.txt")).unwrap(),
+        b"one\r\ntwo\r\nthree\r\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(at("mine.txt")).unwrap(),
+        "one\nTWO\nand an hour of my own\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(at("letter.md")).unwrap(),
+        "Dear all, rewritten\n"
+    );
+}

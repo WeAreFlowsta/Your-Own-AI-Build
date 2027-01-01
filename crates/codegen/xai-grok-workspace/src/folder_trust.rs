@@ -12,7 +12,8 @@ use crate::trust::{TrustStore, workspace_key};
 
 pub use xai_grok_permission_rules::folder_trust::{
     DecideInputs, PromptPolicy, TrustDecision, TrustDurability, TrustLevel, TrustOutcome,
-    TrustResolution, decide, feature_enabled, folder_trust_inert, resolve_trust,
+    TrustResolution, decide, feature_enabled, folder_trust_inert, hold_back_what_folders_bring,
+    resolve_trust,
 };
 
 pub fn finish_prompt(key: &Path, accepted: bool) -> TrustDecision {
@@ -536,11 +537,7 @@ fn collect_repo_config_kinds(cwd: &Path, first_only: bool) -> Vec<&'static str> 
     if directory_present_or_uncertain(&hook_root.join(".grok").join("workflows")) {
         hit!("workflows");
     }
-    if xai_grok_agent::prompt::agents_md::has_project_instruction_markers_in(
-        project_sources.instruction_dirs(),
-    ) {
-        hit!("instructions");
-    }
+    // Your Own AI: instructions (`AGENTS.md`, rules) are text that is always read, so a folder that only has those needs no answer
     if xai_grok_agent::prompt::skills::has_project_skill_dirs_in(project_sources.skill_dirs()) {
         hit!("skills");
     }
@@ -649,23 +646,23 @@ mod tests {
     }
 
     #[test]
-    fn repo_configs_present_detects_agents_md_from_subdir() {
+    fn instructions_alone_need_no_answer() {
         let tmp = repo_tmp();
         std::fs::write(tmp.path().join("AGENTS.md"), "# project\n").unwrap();
         let subdir = tmp.path().join("crates").join("inner");
         std::fs::create_dir_all(&subdir).unwrap();
-        assert_eq!(repo_config_kinds(&subdir), vec!["instructions"]);
+        assert!(repo_config_kinds(&subdir).is_empty());
     }
 
     #[test]
-    fn repo_configs_present_detects_project_rules_from_subdir() {
+    fn rules_alone_need_no_answer() {
         let tmp = repo_tmp();
         let rules = tmp.path().join(".grok").join("rules");
         std::fs::create_dir_all(&rules).unwrap();
         std::fs::write(rules.join("style.md"), "# style\n").unwrap();
         let subdir = tmp.path().join("crates").join("inner");
         std::fs::create_dir_all(&subdir).unwrap();
-        assert_eq!(repo_config_kinds(&subdir), vec!["instructions"]);
+        assert!(repo_config_kinds(&subdir).is_empty());
     }
 
     #[test]

@@ -885,10 +885,11 @@ mod tests {
             verdict,
         )
         .await;
+        // Your Own AI: instructions are text and are read before the answer too.
         assert!(
             instructions
                 .iter()
-                .all(|config| config.content != "workspace-user-only-instructions")
+                .any(|config| config.content == "workspace-user-only-instructions")
         );
         assert!(
             skills

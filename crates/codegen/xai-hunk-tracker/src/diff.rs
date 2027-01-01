@@ -328,30 +328,30 @@ pub fn patch_lines(
     remove_count: usize,
     insert_text: &str,
 ) -> String {
-    let lines: Vec<&str> = content.lines().collect();
-    let start_idx = start_line.saturating_sub(1); // Convert to 0-indexed
+    // Each line with its own ending: what is not patched stays byte for byte.
+    let lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let start_idx = start_line.saturating_sub(1).min(lines.len()); // Convert to 0-indexed
+    let end_idx = (start_idx + remove_count).min(lines.len());
+    let ending = if lines.first().is_some_and(|l| l.ends_with("\r\n")) {
+        "\r\n"
+    } else {
+        "\n"
+    };
 
-    let mut result = Vec::new();
-
-    // Lines before the patch point
-    result.extend(lines.iter().take(start_idx.min(lines.len())).copied());
-
-    // Insert new lines (if any)
+    let (before, rest) = lines.split_at(start_idx);
+    let after = &rest[end_idx - start_idx..];
+    let mut output: String = before.concat();
     if !insert_text.is_empty() {
-        for line in insert_text.lines() {
-            result.push(line);
+        if !output.is_empty() && !output.ends_with('\n') {
+            output.push_str(ending);
+        }
+        output.push_str(insert_text);
+        // At the end of the file the text says itself whether it ends in a line break.
+        if !after.is_empty() && !insert_text.ends_with('\n') {
+            output.push_str(ending);
         }
     }
-
-    // Lines after the removed section
-    let end_idx = (start_idx + remove_count).min(lines.len());
-    result.extend(lines.iter().skip(end_idx).copied());
-
-    // Reconstruct with proper trailing newline handling
-    let mut output = result.join("\n");
-    if content.ends_with('\n') && !output.is_empty() {
-        output.push('\n');
-    }
+    output.push_str(&after.concat());
     output
 }
 
@@ -748,6 +748,22 @@ mod tests {
         // Delete line 2 without inserting anything
         let patched = super::patch_lines(content, 2, 1, "");
         assert_eq!(patched, "line 1\nline 3\n");
+    }
+
+    /// Undoing one line of a Windows file rewrote every other line of it.
+    #[test]
+    fn a_patch_keeps_the_line_endings_of_the_file() {
+        let content = "one\r\ntwo\nTHREE\r\nfour";
+        assert_eq!(
+            super::patch_lines(content, 3, 1, "three\r\n"),
+            "one\r\ntwo\nthree\r\nfour"
+        );
+        assert_eq!(super::patch_lines("one\r\n", 2, 0, "two"), "one\r\ntwo");
+        assert_eq!(
+            super::patch_lines("one\r\nfour", 3, 0, "five"),
+            "one\r\nfour\r\nfive"
+        );
+        assert_eq!(super::patch_lines("a\r\nb", 2, 1, ""), "a\r\n");
     }
 
     #[test]

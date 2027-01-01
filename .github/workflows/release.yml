@@ -60,6 +60,10 @@ jobs:
         if: runner.os != 'Windows'
         run: cargo build --release -p xai-grok-pager-bin --target ${{ matrix.target }}
 
+      - name: What a folder brings along waits for an answer (linux)
+        if: runner.os == 'Linux'
+        run: python3 .github/scripts/folder-extras.py target/${{ matrix.target }}/release/your-own-ai-build
+
       # The search tool runs ripgrep. The other systems' builds fetch it
       # themselves; for Windows it comes as a zip, so it is fetched here.
       - name: The search program (windows)

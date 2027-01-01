@@ -1,10 +1,14 @@
-//! `permissions`: what was allowed for good in a folder, and what is always asked about there.
+//! `permissions`: what was allowed for good in a folder, what is always asked about there, and
+//! whether what the folder itself brings along (hooks, tool servers, permission rules) may be used.
 //! Your Own AI calls it for a project's settings, with or without a session open. It answers in JSON.
 use anyhow::{Result, anyhow};
 use std::path::PathBuf;
 use xai_grok_paths::AbsPathBuf;
+use xai_grok_workspace::folder_trust::{
+    grant_folder_trust, is_trusted_this_process, repo_config_kinds, revoke_folder_trust_store,
+};
 use xai_grok_workspace::permission::{
-    KeptKind, KeptPermission, kept_permissions, set_asked_first, take_back,
+    KeptKind, KeptPermission, KeptPermissions, kept_permissions, set_asked_first, take_back,
 };
 
 #[derive(Clone, Debug, clap::Args)]
@@ -35,12 +39,39 @@ pub enum PermissionsCommand {
         #[arg(allow_hyphen_values = true, trailing_var_arg = true)]
         commands: Vec<String>,
     },
+    /// Use what the folder brings along, from the next session on
+    UseFolder,
+    /// Leave it out again, from the next session on
+    LeaveOutFolder,
+}
+
+/// What a folder brings along that can start programs or allow commands by itself.
+#[derive(Debug, serde::Serialize)]
+struct Brings {
+    /// `mcp`, `hooks`, `permission` and the like. Empty: nothing that needs an answer.
+    kinds: Vec<&'static str>,
+    used: bool,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct Answer {
+    #[serde(flatten)]
+    kept: KeptPermissions,
+    brings: Brings,
 }
 
 pub async fn run(args: PermissionsArgs) -> Result<()> {
     let folder = AbsPathBuf::new(args.folder).map_err(|e| anyhow!("not a full path: {e}"))?;
     let client = args.client.as_deref();
-    let now = match args.what {
+    let kept = match args.what {
+        PermissionsCommand::UseFolder => {
+            grant_folder_trust(folder.as_path());
+            kept_permissions(&folder, client).await
+        }
+        PermissionsCommand::LeaveOutFolder => {
+            revoke_folder_trust_store(folder.as_path());
+            kept_permissions(&folder, client).await
+        }
         PermissionsCommand::List => kept_permissions(&folder, client).await,
         PermissionsCommand::TakeBack { kind, value } => {
             take_back(&folder, client, &KeptPermission { kind, value }).await
@@ -49,6 +80,10 @@ pub async fn run(args: PermissionsArgs) -> Result<()> {
             set_asked_first(&folder, client, commands).await
         }
     };
-    println!("{}", serde_json::to_string(&now)?);
+    let brings = Brings {
+        kinds: repo_config_kinds(folder.as_path()),
+        used: is_trusted_this_process(&xai_grok_workspace::trust::workspace_key(folder.as_path())),
+    };
+    println!("{}", serde_json::to_string(&Answer { kept, brings })?);
     Ok(())
 }
