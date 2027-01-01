@@ -798,6 +798,13 @@ impl AcpPrompter {
                     meta.get_or_insert_with(acp::Meta::new)
                         .insert("flowsta/askedFirst".to_string(), serde_json::json!(command));
                 }
+                // "Always" on this command would cover it with more after it, so a client can say so.
+                if let AccessKind::Bash(command) = access
+                    && super::kept::covers_more(command)
+                {
+                    meta.get_or_insert_with(acp::Meta::new)
+                        .insert("flowsta/coversMore".to_string(), serde_json::json!(true));
+                }
                 let req = acp::RequestPermissionRequest::new(
                     self.session_id.clone(),
                     with_hook_ask_header(tool_call_update, hook_ask, &tool_name),

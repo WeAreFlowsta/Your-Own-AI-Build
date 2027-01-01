@@ -168,6 +168,15 @@ fn runs_unasked(cmd: &str, state: &PermissionState) -> bool {
         .is_some_and(|(decision, _)| matches!(decision, Decision::Allow))
 }
 
+/// Would allowing `cmd` for good let it run with more after it too? True for ordinary commands, false
+/// for those that are only ever matched whole (`rm`, `git push`, an interpreter, `sudo`).
+pub(super) fn covers_more(cmd: &str) -> bool {
+    let mut kept = bash_grant_segments(cmd);
+    kept.push(cmd.to_owned());
+    let longer = format!("{} and-more", cmd.trim_end());
+    runs_unasked(&longer, &only_commands(kept.iter()))
+}
+
 /// Remove `kept` from what is allowed and from what is refused. Whether anything changed.
 /// Of the refusals only that one goes: a wider one is its own entry, and is shown as such.
 fn forget(state: &mut PermissionState, kept: &KeptPermission) -> bool {
@@ -304,6 +313,22 @@ mod tests {
         assert!(!runs_unasked("git push origin main", &state));
 
         assert!(!forget(&mut state, &kept(KeptKind::Command, "never there")));
+    }
+
+    #[test]
+    fn what_a_kept_command_covers_is_known_before_it_is_kept() {
+        for more in ["npm run build", "cd web && npm test", "make release"] {
+            assert!(covers_more(more), "{more}");
+        }
+        for whole in [
+            "git push origin main",
+            "rm -rf build",
+            "python3 tools/send.py",
+            "sudo make install",
+            "npm run build && git push",
+        ] {
+            assert!(!covers_more(whole), "{whole}");
+        }
     }
 
     #[test]
