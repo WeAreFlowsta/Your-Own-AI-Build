@@ -49,7 +49,7 @@ pub struct SkillsConfig {
 
 /// Empty discovery roots still require trust; only the supplied project roots are checked.
 pub fn has_project_skill_dirs_in<'a>(chain_dirs: impl IntoIterator<Item = &'a Path>) -> bool {
-    // All vendors must gate regardless of the runtime compatibility settings.
+    // The folders read by default. Other programs' are not among them in Your Own AI
     let config_dirs = CompatConfig::default().skill_config_dirs();
     chain_dirs.into_iter().any(|dir| {
         config_dirs.iter().any(|config_dir| {

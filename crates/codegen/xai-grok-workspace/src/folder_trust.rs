@@ -667,7 +667,8 @@ mod tests {
 
     #[test]
     fn repo_configs_present_detects_empty_skill_roots_only_in_project_chain() {
-        for config in [".grok", ".agents", ".claude", ".cursor"] {
+        // Your Own AI: other programs' folders are not read unless switched on, so they need no answer
+        for (config, counts) in [(".your-own-ai-build", true), (".grok", true), (".agents", true), (".claude", false), (".cursor", false)] {
             for leaf in ["skills", "commands"] {
                 let tmp = repo_tmp();
                 let repo = tmp.path().join("repo");
@@ -690,7 +691,7 @@ mod tests {
                     assert!(repo_config_kinds(&cwd).is_empty());
                     std::fs::remove_file(&marker).unwrap();
                     std::fs::create_dir(&marker).unwrap();
-                    assert_eq!(repo_config_kinds(&cwd), vec!["skills"]);
+                    assert_eq!(repo_config_kinds(&cwd) == vec!["skills"], counts, "{config}/{leaf}");
                     std::fs::remove_dir(&marker).unwrap();
                 }
             }
