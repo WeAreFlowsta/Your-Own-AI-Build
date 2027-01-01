@@ -1067,6 +1067,14 @@ impl SessionActor {
         } else {
             Vec::new()
         };
+        let for_summary = |conversation: Vec<ConversationItem>| {
+            if is_small_window(context_window) {
+                xai_chat_state::compaction_utils::shorten_written_text(conversation)
+            } else {
+                conversation
+            }
+        };
+        let full_conversation = for_summary(full_conversation);
         let verbatim_input_enabled = self.compaction.verbatim_input && !lossy_input;
         let mut simplified_messages = if verbatim_input_enabled {
             xai_chat_state::compaction_utils::prepare_conversation_for_verbatim_summarization(
@@ -1311,7 +1319,7 @@ impl SessionActor {
                                 error = %message,
                                 "Compaction input overflowed deterministically; stepping down the input ladder to avoid an incompactable state"
                             );
-                            let conv = self.chat_state_handle.get_conversation().await;
+                            let conv = for_summary(self.chat_state_handle.get_conversation().await);
                             request_turns = match stage {
                                 CompactInputStage::VerbatimFitted => {
                                     let verbatim = xai_chat_state::compaction_utils::prepare_conversation_for_verbatim_summarization(
@@ -1378,7 +1386,7 @@ impl SessionActor {
                             context_window,
                             "Compaction gave no summary in a small window; asking again with a shorter input"
                         );
-                        let conv = self.chat_state_handle.get_conversation().await;
+                        let conv = for_summary(self.chat_state_handle.get_conversation().await);
                         request_turns = lossy_turns(conv, context_window, compaction_tool_tokens);
                         input_stage = CompactInputStage::Lossy;
                         continue;

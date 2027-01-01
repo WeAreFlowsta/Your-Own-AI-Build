@@ -959,6 +959,101 @@ fn after_leaked_thinking(raw: &str) -> String {
         format!("{last}\n</summary>")
     }
 }
+/// Shorter than this, what stands between two `<summary>` tags is no summary.
+const DRAFT_CHARS_AT_LEAST: usize = 80;
+/// This much word for word like the copy before it is a repetition, not a better draft.
+const REPEATED_CHARS: usize = 200;
+/// A summary that has started over while it is being written: the last whole copy, closed.
+/// A small model can write the same summary again and again until its room is used up, minutes on a slow computer,
+/// and the copy it is cut in is the one that would be kept. `None` while there is nothing to stop for.
+pub fn summary_started_over(raw: &str) -> Option<String> {
+    const OPEN: &str = "<summary>";
+    let openings: Vec<usize> = raw
+        .match_indices(OPEN)
+        .map(|(at, _)| at)
+        .filter(|&at| at == 0 || raw.as_bytes().get(at - 1) == Some(&b'\n'))
+        .collect();
+    let [.., before, last] = openings.as_slice() else {
+        return None;
+    };
+    let whole = raw.get(before + OPEN.len()..*last)?.trim();
+    let whole = whole.strip_suffix("</think>").unwrap_or(whole).trim_end();
+    let whole = whole.strip_suffix("</summary>").unwrap_or(whole).trim_end();
+    if whole.chars().count() < DRAFT_CHARS_AT_LEAST {
+        return None;
+    }
+    let now = raw.get(last + OPEN.len()..)?.trim();
+    let repeats = now.chars().count() >= REPEATED_CHARS && whole.starts_with(now);
+    // A second draft may be the better one; a third means it is not going to end by itself.
+    (repeats || openings.len() > 2).then(|| format!("{OPEN}\n{whole}\n</summary>"))
+}
+/// A text in a tool call longer than this is shortened for the summary request of a small window.
+const WRITTEN_CHARS_KEPT_WHOLE: usize = 4_000;
+const WRITTEN_HEAD_CHARS: usize = 1_500;
+const WRITTEN_TAIL_CHARS: usize = 800;
+/// What the model wrote into files is most of a full session and is on disk: the summary needs how it begins and how far it goes.
+/// Read results stay whole, because what was learned from them may be nowhere else.
+/// The engine reads the request from the start, so each line left out is time a person does not wait.
+pub fn shorten_written_text(mut conversation: Vec<ConversationItem>) -> Vec<ConversationItem> {
+    for item in &mut conversation {
+        let ConversationItem::Assistant(assistant) = item else {
+            continue;
+        };
+        for call in &mut assistant.tool_calls {
+            if call.arguments.len() <= WRITTEN_CHARS_KEPT_WHOLE {
+                continue;
+            }
+            // Arguments cut off in the middle are no JSON; they go as they are.
+            let Ok(mut arguments) = serde_json::from_str::<serde_json::Value>(&call.arguments)
+            else {
+                continue;
+            };
+            if shorten_strings(&mut arguments) {
+                call.arguments = arguments.to_string().into();
+            }
+        }
+    }
+    conversation
+}
+fn shorten_strings(value: &mut serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(text) => match beginning_and_end(text) {
+            Some(short) => {
+                *text = short;
+                true
+            }
+            None => false,
+        },
+        serde_json::Value::Array(items) => items
+            .iter_mut()
+            .fold(false, |any, item| shorten_strings(item) | any),
+        serde_json::Value::Object(fields) => fields
+            .values_mut()
+            .fold(false, |any, item| shorten_strings(item) | any),
+        _ => false,
+    }
+}
+/// Cut at line ends where there are any.
+fn beginning_and_end(text: &str) -> Option<String> {
+    if text.len() <= WRITTEN_CHARS_KEPT_WHOLE {
+        return None;
+    }
+    let head = text.get(..text.floor_char_boundary(WRITTEN_HEAD_CHARS))?;
+    let head = head
+        .rfind('\n')
+        .map_or(head, |end| head.get(..end).unwrap_or(head));
+    let tail = text.get(text.ceil_char_boundary(text.len() - WRITTEN_TAIL_CHARS)..)?;
+    let tail = tail
+        .find('\n')
+        .and_then(|end| tail.get(end + 1..))
+        .filter(|rest| !rest.trim().is_empty())
+        .unwrap_or(tail);
+    let left_out = text.get(head.len()..text.len() - tail.len())?;
+    let lines = left_out.trim_matches('\n').lines().count();
+    Some(format!(
+        "{head}\n[{lines} lines left out of this copy]\n{tail}"
+    ))
+}
 /// How much of a code block that ran to the end of a cut summary is kept.
 const CUT_BLOCK_LINES_KEPT: usize = 5;
 /// A summary that ran into the end of the window: close it and say that it is cut.

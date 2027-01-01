@@ -1177,6 +1177,109 @@ fn format_compact_summary_keeps_only_the_last_of_leaked_drafts() {
     let kept = format_compact_summary("<summary>\n1. the answer\n</think>\n\nShall I go on?");
     assert!(kept.contains("the answer") && kept.contains("Shall I go on?"));
 }
+/// As a 4B model wrote it, ten times over, until the limit ended it.
+#[test]
+fn a_summary_that_starts_over_is_stopped_at_the_copy_before() {
+    let copy = "1. **Primary Request and Intent**: Read items.txt and write catalog.py with one line for every item.\n\n3. **Files**: catalog.py goes up to item 340.\n\n7. **Pending Tasks**: items 341 to 400, in the same form as the ones before them, then check the count.";
+    let first = format!("<summary>\n{copy}\n</think>\n\n");
+    assert_eq!(summary_started_over(&first), None);
+    let begun: String = copy.chars().take(150).collect();
+    assert_eq!(
+        summary_started_over(&format!("{first}<summary>\n{begun}")),
+        None,
+        "too early to tell"
+    );
+    let begun: String = copy.chars().take(210).collect();
+    let kept = summary_started_over(&format!("{first}<summary>\n{begun}")).expect("it repeats");
+    assert_eq!(kept, format!("<summary>\n{copy}\n</summary>"));
+    assert_eq!(close_cut_summary(&kept), kept, "whole, so not called cut");
+    // The same after a closing tag.
+    let closed = format!("<summary>\n{copy}\n</summary>\n\n<summary>\n{begun}");
+    assert_eq!(
+        summary_started_over(&closed).as_deref(),
+        Some(kept.as_str())
+    );
+}
+#[test]
+fn a_better_second_draft_is_waited_for_and_a_third_is_not() {
+    let draft = |n: u32| {
+        format!(
+            "<summary>\n1. Draft {n}: {}\n</think>\n\n",
+            "what was asked and what is left. ".repeat(8)
+        )
+    };
+    let two = format!(
+        "{}<summary>\n1. Another view: {}",
+        draft(1),
+        "the work so far, told otherwise. ".repeat(10)
+    );
+    assert_eq!(summary_started_over(&two), None);
+    let third = format!("{}{}<summary>\n", draft(1), draft(2));
+    assert!(
+        summary_started_over(&third)
+            .is_some_and(|s| s.contains("Draft 2") && !s.contains("Draft 1"))
+    );
+    // The tag named inside a line is no beginning.
+    let named = format!(
+        "<summary>\n1. The parser looks for <summary> and {}",
+        "<summary> again ".repeat(30)
+    );
+    assert_eq!(summary_started_over(&named), None);
+}
+fn call_with(arguments: String) -> ConversationItem {
+    serde_json::from_value(serde_json::json!({
+        "type": "assistant", "content": "I write it now.",
+        "tool_calls": [{ "id": "c1", "name": "write", "arguments": arguments }]
+    }))
+    .expect("an assistant item")
+}
+fn arguments_of(item: &ConversationItem) -> String {
+    match item {
+        ConversationItem::Assistant(a) => a.tool_calls[0].arguments.to_string(),
+        _ => panic!("an assistant item"),
+    }
+}
+#[test]
+fn a_long_written_file_is_named_by_its_beginning_and_end() {
+    let text: String = (1..=400)
+        .map(|n| format!("ITEMS[\"item_{n:03}\"] = {{\"note\": \"é\"}}\n"))
+        .collect();
+    let long = serde_json::json!({ "file_path": "catalog.py", "content": text }).to_string();
+    let short = shorten_written_text(vec![call_with(long.clone())]);
+    let arguments = arguments_of(&short[0]);
+    assert!(arguments.len() * 4 < long.len(), "{}", arguments.len());
+    let parsed: serde_json::Value = serde_json::from_str(&arguments).expect("still JSON");
+    assert_eq!(parsed["file_path"], "catalog.py");
+    let content = parsed["content"].as_str().unwrap_or_default();
+    let (head, rest) = content.split_once("\n[").expect("the note");
+    let (left_out, tail) = rest
+        .split_once(" lines left out of this copy]\n")
+        .expect("the note");
+    assert!(
+        head.starts_with("ITEMS[\"item_001\"]")
+            && tail.ends_with("ITEMS[\"item_400\"] = {\"note\": \"é\"}\n")
+    );
+    assert_eq!(
+        head.lines().count() + tail.lines().count() + left_out.parse::<usize>().unwrap_or(0),
+        400
+    );
+}
+#[test]
+fn what_is_short_cut_off_or_read_stays_as_it_is() {
+    let small =
+        serde_json::json!({ "file_path": "a.py", "content": "x = 1\n".repeat(100) }).to_string();
+    assert_eq!(
+        arguments_of(&shorten_written_text(vec![call_with(small.clone())])[0]),
+        small
+    );
+    let cut = format!("{{\"content\": \"{}", "y".repeat(9_000));
+    assert_eq!(
+        arguments_of(&shorten_written_text(vec![call_with(cut.clone())])[0]),
+        cut
+    );
+    let one_line = serde_json::json!({ "content": "é".repeat(5_000) }).to_string();
+    assert!(arguments_of(&shorten_written_text(vec![call_with(one_line)])[0]).len() < 3_000);
+}
 #[test]
 fn a_cut_summary_says_so_and_drops_the_copy_it_was_cut_in() {
     let copied: String = (1..=170).map(|n| format!("item {n}\n")).collect();

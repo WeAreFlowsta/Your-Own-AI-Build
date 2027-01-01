@@ -612,6 +612,19 @@ pub(crate) async fn generate_session_compact(
                             if let Some(delta_content) = &choice.delta.content {
                                 timing.record_delta();
                                 content.push_str(delta_content);
+                                // Leaving the loop closes the stream, which stops the model.
+                                if let Some(whole) =
+                                    xai_chat_state::compaction_utils::summary_started_over(&content)
+                                {
+                                    tracing::info!(
+                                        chars = content.len(),
+                                        kept = whole.len(),
+                                        "compact: the summary started over; stopped at the copy before"
+                                    );
+                                    content = whole;
+                                    stop_reason = Some("stop".to_string());
+                                    break;
+                                }
                             }
                             if let Some(fr) = choice.finish_reason {
                                 let sr = xai_grok_sampling_types::StopReason::from(fr);
