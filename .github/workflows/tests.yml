@@ -94,7 +94,8 @@ jobs:
 
       - name: Search in a project
         run: |
-          cargo test --locked -p xai-grok-tools --lib -- grep::ripgrep grep::card
+          cargo test --locked -p xai-grok-tools --lib -- grep::card
+          cargo test --locked -p xai-grok-tools --test packed_search
           cargo test --locked -p xai-grok-shell --lib -- a_search_that_did_not_run
 
       - name: Summarizing a full session
@@ -126,7 +127,10 @@ jobs:
 
       - name: The packed program runs and finds a line
         shell: bash
-        run: cargo test --locked -p xai-grok-tools --lib -- --exact implementations::grok_build::grep::ripgrep::tests::the_packed_program_runs_and_finds_a_line | tee out.txt && grep -q "1 passed" out.txt
+        run: |
+          set -o pipefail
+          cargo test --locked -p xai-grok-tools --test packed_search | tee out.txt
+          grep -q "1 passed" out.txt
 
   audit:
     name: Dependency advisories
