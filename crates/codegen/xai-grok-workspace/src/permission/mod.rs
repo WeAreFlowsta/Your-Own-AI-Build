@@ -14,6 +14,7 @@ pub mod managed_policy {
     pub use xai_grok_permission_rules::managed_policy::*;
 }
 mod manager;
+mod project_copy;
 use xai_grok_permission_rules::policy;
 mod prompter;
 pub use xai_grok_permission_rules::reasons;

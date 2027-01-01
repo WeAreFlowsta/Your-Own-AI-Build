@@ -162,7 +162,8 @@ fn permission_scope_root(cwd: &AbsPathBuf) -> std::path::PathBuf {
     match xai_grok_agent::repo::RepoDirChain::resolve(cwd.as_path()).git_root {
         // git2 workdirs can carry a trailing separator
         // Re-collecting the components drops it so the encoded store key matches the plain spelling of the same directory
-        Some(root) => root.components().collect(),
+        // Your Own AI: in the app's copy of a project, the project's permissions count
+        Some(root) => super::project_copy::scope_of(root.components().collect()),
         None => cwd.as_path().to_path_buf(),
     }
 }
