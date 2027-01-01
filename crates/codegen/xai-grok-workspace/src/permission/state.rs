@@ -52,6 +52,8 @@ pub struct PermissionState {
     /// Host keys the user has denied for `web_fetch` (lowercased, `www.` kept, never collapsed to a parent domain).
     /// Checked before every web-fetch grant (deny wins); a deny also covers subdomains of the entry.
     pub disallowed_web_fetch_domains: HashSet<String>,
+    /// Your Own AI: commands the person always wants to be asked about here, whatever the mode and the grants say.
+    pub ask_first_commands: HashSet<String>,
     /// Version proving server-wide grants were minted from validated qualified IDs.
     /// Missing or malformed markers are legacy; future integer versions are preserved.
     #[serde(
@@ -89,6 +91,7 @@ impl Default for PermissionState {
             allowed_mcp_servers: HashSet::new(),
             disallowed_mcp_tools: HashSet::new(),
             disallowed_web_fetch_domains: HashSet::new(),
+            ask_first_commands: HashSet::new(),
             validated_mcp_server_grants_version: VALIDATED_MCP_SERVER_GRANTS_VERSION,
         }
     }
@@ -110,6 +113,7 @@ impl PermissionState {
             allowed_mcp_servers,
             disallowed_mcp_tools,
             disallowed_web_fetch_domains,
+            ask_first_commands,
             validated_mcp_server_grants_version: _,
         } = other;
         self.allow_bash_execute |= allow_bash_execute;
@@ -124,6 +128,30 @@ impl PermissionState {
         self.disallowed_mcp_tools.extend(disallowed_mcp_tools);
         self.disallowed_web_fetch_domains
             .extend(disallowed_web_fetch_domains);
+        self.ask_first_commands.extend(ask_first_commands);
+    }
+
+    /// Your Own AI: drop what was in the store `before` and is not there `now`. Another process took it
+    /// back, so a running session must not keep it (a merge alone only ever adds).
+    fn drop_taken_back(&mut self, before: &PermissionState, now: &PermissionState) {
+        let sets: [fn(&mut PermissionState) -> &mut HashSet<String>; 9] = [
+            |s| &mut s.allowed_bash_commands,
+            |s| &mut s.disallowed_bash_commands,
+            |s| &mut s.allowed_bash_globs,
+            |s| &mut s.allowed_web_fetch_domains,
+            |s| &mut s.allowed_mcp_tools,
+            |s| &mut s.allowed_mcp_servers,
+            |s| &mut s.disallowed_mcp_tools,
+            |s| &mut s.disallowed_web_fetch_domains,
+            |s| &mut s.ask_first_commands,
+        ];
+        let (mut before, mut now) = (before.clone(), now.clone());
+        for set in sets {
+            let now = set(&mut now);
+            for gone in set(&mut before).difference(now) {
+                set(self).remove(gone);
+            }
+        }
     }
 }
 
@@ -363,6 +391,8 @@ pub(crate) struct CachedStateStore {
     access: StateFileAccess,
     /// `(mtime, len)` at the last read; size pairs with mtime to catch a same-tick write that coarse-granularity filesystems would hide.
     last_sig: Option<(std::time::SystemTime, u64)>,
+    /// What the store held at the last read, to tell what was taken back since ([`Self::refresh`]).
+    last_read: PermissionState,
 }
 
 impl CachedStateStore {
@@ -402,9 +432,11 @@ impl CachedStateStore {
             client_identifier: client_identifier.map(str::to_owned),
             access,
             last_sig: None,
+            last_read: PermissionState::default(),
         };
         store.last_sig = store.current_sig().await;
         let state = store.read().await;
+        store.last_read = state.clone();
         (store, state)
     }
 
@@ -476,7 +508,32 @@ impl CachedStateStore {
             return None;
         }
         self.last_sig = sig;
-        Some(self.read().await)
+        let fresh = self.read().await;
+        self.last_read = fresh.clone();
+        Some(fresh)
+    }
+
+    /// Your Own AI: bring `state` in line with a store that changed since the last read: what others
+    /// added comes in, what was taken back goes. A store that is gone takes nothing back.
+    /// Disk never raises `allow_bash_execute`.
+    pub(crate) async fn refresh(&mut self, state: &mut PermissionState) {
+        let before = self.last_read.clone();
+        let Some(fresh) = self.reload_if_changed().await else {
+            return;
+        };
+        if self.last_sig.is_some() {
+            state.drop_taken_back(&before, &fresh);
+        }
+        let allow_bash_execute = state.allow_bash_execute;
+        state.merge_grants_from(fresh);
+        state.allow_bash_execute = allow_bash_execute;
+    }
+
+    /// Your Own AI: after this session wrote the store, remember what it holds, so an entry written here
+    /// and taken back before the next request is seen as taken back.
+    pub(crate) async fn written(&mut self) {
+        self.last_sig = self.current_sig().await;
+        self.last_read = self.read().await;
     }
 }
 

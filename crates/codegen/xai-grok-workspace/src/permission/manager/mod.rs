@@ -743,12 +743,8 @@ pub fn spawn_permission_manager_with_pin(
                     if matches!(
                         &access,
                         AccessKind::Bash(_) | AccessKind::MCPTool { .. } | AccessKind::WebFetch(_)
-                    ) && let Some(fresh) = store.reload_if_changed().await
-                    {
-                        // Disk must not raise allow_bash_execute; prefix/glob/MCP grants still reload.
-                        let allow_bash_execute = state.allow_bash_execute;
-                        state.merge_grants_from(fresh);
-                        state.allow_bash_execute = allow_bash_execute;
+                    ) {
+                        store.refresh(&mut state).await;
                     }
                     let bash_evaluation = match &access {
                         AccessKind::Bash(cmd) => {
@@ -808,7 +804,15 @@ pub fn spawn_permission_manager_with_pin(
                     let policy_decision = preflight.policy_decision();
                     let policy_forced_prompt = preflight.policy_forced_prompt();
                     let shell_forced_prompt = preflight.shell_forced_prompt();
-                    let hook_forced_prompt = hook_ask.is_some();
+                    // Your Own AI: a command the person always wants to be asked about is held like a hook's ask:
+                    // in every mode, and ahead of anything allowed before.
+                    let asked_first = match &access {
+                        AccessKind::Bash(cmd) => {
+                            crate::permission::grants::asked_first(cmd, &state.ask_first_commands)
+                        }
+                        _ => None,
+                    };
+                    let hook_forced_prompt = hook_ask.is_some() || asked_first.is_some();
                     let pre_classifier_forced_prompt =
                         policy_forced_prompt || shell_forced_prompt || hook_forced_prompt;
                     let mut auto_forced_prompt = false;
@@ -1419,17 +1423,21 @@ pub fn spawn_permission_manager_with_pin(
                             && e.assessment
                                 .contains(ClassifierSecurityFinding::OpaqueShell)
                     });
-                    let prompt_trigger = preflight.prompt_trigger(auto_prompt_reason).unwrap_or(
-                        if hook_forced_prompt {
-                            reasons::HOOK_ASK
-                        } else if opaque_floor {
-                            reasons::OPAQUE_SHELL
-                        } else if bash_request_floor_requires_prompt(bash_evaluation.as_ref()) {
-                            reasons::BASH_REQUEST_FLOOR
-                        } else {
-                            reasons::NEEDS_USER
-                        },
-                    );
+                    let prompt_trigger = if asked_first.is_some() {
+                        reasons::ASKED_FIRST
+                    } else {
+                        preflight.prompt_trigger(auto_prompt_reason).unwrap_or(
+                            if hook_forced_prompt {
+                                reasons::HOOK_ASK
+                            } else if opaque_floor {
+                                reasons::OPAQUE_SHELL
+                            } else if bash_request_floor_requires_prompt(bash_evaluation.as_ref()) {
+                                reasons::BASH_REQUEST_FLOOR
+                            } else {
+                                reasons::NEEDS_USER
+                            },
+                        )
+                    };
                     if respond_to.is_closed() {
                         tracing::info!(tool = %tool_name, "permission requester gone; prompt suppressed");
                         emit_event(
@@ -1448,7 +1456,7 @@ pub fn spawn_permission_manager_with_pin(
                         }
                     }
                     let prompt_outcome = tokio::select! {
-                        outcome = prompter.request_with_reason(&access, &tool_call_update, protected_edit, hook_ask.as_ref(), Some(prompt_trigger)) => outcome,
+                        outcome = prompter.request_with_reason(&access, &tool_call_update, protected_edit, hook_ask.as_ref(), Some(prompt_trigger), asked_first.as_deref()) => outcome,
                         _ = respond_to.closed() => PromptOutcome::Cancelled,
                     };
                     // A subagent message or a plain tool has no grant store: every "always" answer holds for this call only.
@@ -1467,9 +1475,13 @@ pub fn spawn_permission_manager_with_pin(
                         ) => PromptOutcome::RejectOnce,
                         (_, outcome) => outcome,
                     };
+                    // Something taken back while the card was open stays taken back: writing the answer
+                    // must not put it into the store again.
+                    store.refresh(&mut state).await;
                     let recorded = record_prompt_outcome(&mut state, &access, &prompt_outcome);
                     if recorded.is_some() {
                         persist_state(&cwd, &state, client_id_ref).await;
+                        store.written().await;
                     }
                     let edits_for_session = matches!(
                         (&access, &prompt_outcome),
@@ -1595,6 +1607,8 @@ mod tests {
     use crate::permission::types::RequestPathContext;
     use std::collections::HashSet;
 
+    #[path = "asked_first_tests.rs"]
+    mod asked_first;
     #[path = "bash_filename_arguments_tests.rs"]
     mod bash_filename_arguments_tests;
     #[path = "stack_routing_tests.rs"]

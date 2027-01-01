@@ -7,6 +7,7 @@ use xai_grok_permission_rules::gate_preflight;
 mod grants;
 mod hub_gate;
 mod hub_permission;
+mod kept;
 mod managed_hooks;
 pub mod managed_policy {
     pub use crate::permission::managed_hooks::disabled_hooks_snapshot;
@@ -108,6 +109,7 @@ pub use sandbox_network::{
     WebFetchDomainFile, WebFetchDomains,
 };
 pub use shell_access::{ProtectedEditPermission, ProtectedEditReason};
+pub use kept::{KeptKind, KeptPermission, KeptPermissions, kept_permissions, set_asked_first, take_back};
 pub use state::PermissionState;
 pub use state::cleanup_stale_permission_state;
 /// The folder's grant store, for tests of the hub path that seed a `permission.toml` row.

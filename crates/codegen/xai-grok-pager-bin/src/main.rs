@@ -77,6 +77,7 @@ fn process_identity(command: Option<&Command>, is_interactive: bool) -> Option<P
             | Command::Completions { .. }
             | Command::Worktree(_)
             | Command::DiskUsage(_)
+            | Command::Permissions(_)
             | Command::Workspace(_),
         ) => (Entrypoint::Cli, Interactivity::Unattended),
         None if is_interactive => return None,
@@ -116,6 +117,7 @@ fn command_needs_pre_sandbox_policy_heal(command: Option<&Command>) -> bool {
             | Command::Version { .. }
             | Command::Completions { .. }
             | Command::DiskUsage(_)
+            | Command::Permissions(_)
             | Command::Workspace(_),
         ) => false,
     }
@@ -2308,6 +2310,10 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                 init_tracing_simple("cli");
                 let _otel_guard = xai_grok_telemetry::otel_layer::otel_guard();
                 return xai_grok_pager::disk_usage_cmd::run(disk_usage_args);
+            }
+            Command::Permissions(permissions_args) => {
+                init_tracing_simple("cli");
+                return xai_grok_pager::permissions_cmd::run(permissions_args).await;
             }
             Command::Workspace(workspace_args) => {
                 init_tracing_simple("cli");

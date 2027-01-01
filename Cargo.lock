@@ -13504,6 +13504,7 @@ dependencies = [
  "xai-grok-otel",
  "xai-grok-pager-diff",
  "xai-grok-pager-render",
+ "xai-grok-paths",
  "xai-grok-plugin-marketplace",
  "xai-grok-sampling-types",
  "xai-grok-sandbox",

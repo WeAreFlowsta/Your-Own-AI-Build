@@ -740,7 +740,7 @@ impl AcpPrompter {
         protected_edit: Option<crate::permission::ProtectedEditReason>,
         hook_ask: Option<&HookAsk>,
     ) -> PromptOutcome {
-        self.request_with_reason(access, tool_call_update, protected_edit, hook_ask, None)
+        self.request_with_reason(access, tool_call_update, protected_edit, hook_ask, None, None)
             .await
     }
 
@@ -756,6 +756,7 @@ impl AcpPrompter {
         protected_edit: Option<crate::permission::ProtectedEditReason>,
         hook_ask: Option<&HookAsk>,
         prompt_reason: Option<&str>,
+        asked_first: Option<&str>,
     ) -> PromptOutcome {
         let tool_name = tool_name_for_access(access);
         // events.jsonl: `PermissionRequested` at prompt-start
@@ -791,6 +792,11 @@ impl AcpPrompter {
                 if let Some(reason) = prompt_reason {
                     meta.get_or_insert_with(acp::Meta::new)
                         .insert("flowsta/promptReason".to_string(), serde_json::json!(reason));
+                }
+                // Which entry of the person's "Always ask me before" list this is.
+                if let Some(command) = asked_first {
+                    meta.get_or_insert_with(acp::Meta::new)
+                        .insert("flowsta/askedFirst".to_string(), serde_json::json!(command));
                 }
                 let req = acp::RequestPermissionRequest::new(
                     self.session_id.clone(),

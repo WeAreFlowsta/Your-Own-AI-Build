@@ -28,6 +28,9 @@ pub const REQUESTER_GONE: &str = "requester_gone";
 /// boundary of what auto may do unasked, so these prompt.
 pub const AUTO_OUTSIDE_WORKSPACE: &str = "auto_outside_workspace";
 
+/// Your Own AI: a command on the person's "Always ask me before" list for the folder.
+pub const ASKED_FIRST: &str = "asked_first";
+
 pub const ALL: &[&str] = &[
     YOLO,
     POLICY_ALLOW,
@@ -55,4 +58,5 @@ pub const ALL: &[&str] = &[
     HOOK_ASK,
     REQUESTER_GONE,
     AUTO_OUTSIDE_WORKSPACE,
+    ASKED_FIRST,
 ];

@@ -140,6 +140,7 @@ pub enum PermissionDecisionReason {
     HookAsk,
     RequesterGone,
     AutoOutsideWorkspace,
+    AskedFirst,
 }
 
 impl PermissionDecisionReason {
@@ -170,6 +171,7 @@ impl PermissionDecisionReason {
         Self::HookAsk,
         Self::RequesterGone,
         Self::AutoOutsideWorkspace,
+        Self::AskedFirst,
     ];
 }
 
@@ -203,6 +205,7 @@ impl TryFrom<&str> for PermissionDecisionReason {
             "hook_ask" => Self::HookAsk,
             "requester_gone" => Self::RequesterGone,
             "auto_outside_workspace" => Self::AutoOutsideWorkspace,
+            "asked_first" => Self::AskedFirst,
             _ => return Err(()),
         })
     }

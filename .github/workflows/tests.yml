@@ -69,6 +69,9 @@ jobs:
       - name: Permission rules
         run: cargo test --locked -p xai-grok-permission-rules
 
+      - name: Permissions that are kept, taken back and always asked about
+        run: cargo test --locked -p xai-grok-workspace --lib -- permission::
+
       - name: Add-on tools (MCP)
         run: cargo test --locked -p xai-grok-mcp
 
@@ -81,7 +84,7 @@ jobs:
       - name: Summarizing a full session
         run: |
           cargo test --locked -p xai-chat-state --lib -- compaction
-          cargo test --locked -p xai-grok-shell --lib -- verbatim_input_tests prepared_compaction_history full_replace_compaction session_compact two_pass length_salvage transient_retry
+          cargo test --locked -p xai-grok-shell --lib -- verbatim_input_tests prepared_compaction_history full_replace_compaction session_compact two_pass length_salvage transient_retry decision_reason_enum
 
   audit:
     name: Dependency advisories

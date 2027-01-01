@@ -34,8 +34,10 @@ use xai_grok_tools::implementations::grok_build::web_fetch::{
 };
 use xai_grok_tools::types::resources::resolve_model_path;
 
+mod asked_first;
 mod bash_grants;
 
+pub(crate) use asked_first::asked_first;
 use bash_grants::whole_script_grant;
 pub use bash_grants::{always_allow_row_is_effective, always_allow_scope_persists};
 pub(crate) use bash_grants::{

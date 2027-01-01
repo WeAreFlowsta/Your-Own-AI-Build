@@ -19,6 +19,7 @@ pub mod completions_cmd;
 mod config_toml_edit;
 pub mod diagnostics;
 pub mod disk_usage_cmd;
+pub mod permissions_cmd;
 pub mod docs;
 pub mod doctor_cmd;
 pub mod export_cmd;

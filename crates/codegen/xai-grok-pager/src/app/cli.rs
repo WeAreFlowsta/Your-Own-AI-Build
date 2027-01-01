@@ -133,6 +133,9 @@ See ~/.grok/README.md for more information.
     /// Show what the grok home (~/.grok) uses on disk
     #[command(name = "du", visible_alias = "disk-usage")]
     DiskUsage(crate::disk_usage_cmd::DiskUsageArgs),
+    /// Show or take back what was allowed for good in a folder
+    #[command(hide = true)]
+    Permissions(crate::permissions_cmd::PermissionsArgs),
     /// Expose this workspace to the Computer Hub (via the leader).
     ///
     /// Disabled by default and enabled server-side per account; set `GROK_WORKSPACE_COMMAND=1` to enable it locally for testing.

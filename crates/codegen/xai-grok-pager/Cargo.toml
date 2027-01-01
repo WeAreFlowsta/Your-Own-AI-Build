@@ -120,6 +120,7 @@ xai-grok-shell = { path = "../xai-grok-shell", default-features = false }
 # agent sends. A leaf crate rather than the agent's, so the client reads it
 # from upstream of the crate that fills it in.
 xai-grok-status-line = { workspace = true }
+xai-grok-paths = { path = "../xai-grok-paths" }
 xai-grok-workspace = { workspace = true }
 # Foreign coding-agent session discovery.
 xai-grok-foreign-sessions = { workspace = true }
