@@ -260,7 +260,7 @@ const NAMED_NOT_COPIED_CLAUSE: &str = "and in a sentence or two what is in it an
 const NO_TOOLS_SENTENCE: &str = "IMPORTANT: Do NOT call or use any tools.";
 /// For a small window, whose session is summarized with work half done and results cut short.
 /// Without it a small model calls the task complete with files unread and fills in their values.
-const UNFINISHED_WORK_PARAGRAPH: &str = "IMPORTANT: Say what is done and what is not. A file is read only if its content is shown above, or an earlier summary gives what was found in it. A result marked NOT FULLY READ is not read: write \"not fully read\" for it, never that something is missing from it. Give no value you have not seen. If any part of the user's request is left, the task is not complete: name what is left under Pending Tasks, file by file where it is about files.";
+const UNFINISHED_WORK_PARAGRAPH: &str = "IMPORTANT: Say what is done and what is not. A file is read only if its content is shown above, or an earlier summary gives what was found in it. Every value and finding an earlier summary gives goes into yours as it stands. A result marked NOT FULLY READ is not read, unless an earlier summary gives what was found in it: write \"not fully read\" for it, never that something is missing from it. Give no value you have not seen. If any part of the user's request is left, the task is not complete: name what is left under Pending Tasks, file by file where it is about files.";
 /// [`build_compaction_prompt`] with the summary's length set by a small window.
 /// A few thousand words would fill a 16k window again at once.
 pub(crate) fn build_compaction_prompt_for_window(

@@ -1519,6 +1519,53 @@ async fn condensing_repeats_the_advice_to_write_in_parts() {
         })
         .await;
 }
+/// The request stays word for word above the summary. In a small window it is said that it is not new; otherwise a small model starts it over.
+#[tokio::test(flavor = "current_thread")]
+async fn condensing_says_that_a_request_it_worked_on_is_not_new() {
+    const NOTE: &str = "The request above is not new";
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            for (worked_on, context_window, expected) in [
+                (true, 16_384, true),
+                (false, 16_384, false),
+                (true, 200_000, false),
+            ] {
+                let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
+                let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
+                let actor = Arc::new(
+                    create_test_actor(9_000, context_window, 85, gateway_tx, persistence_tx).await,
+                );
+                let _server =
+                    route_compaction_to_mock_server(&actor, "Summary of prior work. ".repeat(30))
+                        .await;
+                let filler = "x".repeat(8_000);
+                let mut items = vec![
+                    ConversationItem::system("sys"),
+                    ConversationItem::user(format!("u0 {filler}")),
+                    ConversationItem::assistant(format!("a0 {filler}")),
+                    ConversationItem::user("read the five files"),
+                ];
+                if worked_on {
+                    items.push(ConversationItem::assistant(format!("one is read {filler}")));
+                }
+                actor.chat_state_handle.replace_conversation(items);
+                let result = actor.run_compact().await;
+                assert!(result.is_ok(), "compaction should succeed: {result:?}");
+                let conversation = actor.chat_state_handle.get_conversation().await;
+                let told = conversation
+                    .iter()
+                    .filter(|item| format!("{item:?}").contains(NOTE))
+                    .count();
+                assert_eq!(
+                    told,
+                    usize::from(expected),
+                    "worked on {worked_on}, window {context_window}"
+                );
+            }
+        })
+        .await;
+}
 /// The re-added last query keeps the image parts and `<image_files>` block of the turn it came from,
 /// both in the live conversation and in the persisted compaction checkpoint.
 #[tokio::test(flavor = "current_thread")]

@@ -218,6 +218,27 @@ fn read_again_before_use(files: &[String]) -> String {
     )
 }
 
+/// The request stands word for word above the summary, and a small model starts it over from its first step although the summary has every answer.
+/// Seen with five files to read: all five were read again after each condensing, which filled the window again, and the values went missing from the later summaries.
+/// The files it wrote are named as they are on disk: a small model's summary can call a half-written one finished.
+fn not_a_new_request(files: &[String]) -> String {
+    let on_disk = if files.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "The files you wrote, as they are on disk now, which counts more than the summary:\n{}\n",
+            files.join("\n")
+        )
+    };
+    format!(
+        "The request above is not new: you have already worked on it, and the summary says what came of that. {on_disk}\
+         What the summary gives as found or done holds: use it, and do not read or do it again. \
+         If everything that was asked for is there, give your answer now. \
+         If not, go on with what is still missing, and read only what you need for that. \
+         Give no value that neither the summary nor a file in front of you gives."
+    )
+}
+
 /// What a small window is told after condensing, once a reply in it was cut.
 /// It is the last thing the model reads, so it must not sound like a new order: told only how to write a long file, a model whose file is finished writes it again.
 /// For the same reason, reading again is only spoken of for what is missing.
@@ -377,27 +398,35 @@ impl SessionActor {
         Ok(())
     }
 
-    /// Condensing drops what the model was told after a cut reply, and it then sends the whole file at once again: say it again, with how far the files on disk go.
-    pub(crate) async fn repeat_parts_advice_after_condensing(&self, worked_on: bool) {
-        if !self
+    /// The last thing a small window is told after condensing: that the request is not new, and what it was told after a cut reply.
+    /// Condensing drops the advice after a cut reply, and the model then sends the whole file at once again: say it again, with how far the files on disk go.
+    pub(crate) async fn go_on_note_after_condensing(&self, worked_on: bool) {
+        let cut = self
             .compaction
             .reply_was_cut
-            .load(std::sync::atomic::Ordering::Relaxed)
-        {
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if !cut && !worked_on {
             return;
         }
-        if let Some(window) = self.small_window().await {
+        let Some(window) = self.small_window().await else {
+            return;
+        };
+        let cwd = self.tool_context.cwd.as_path();
+        let written = self.chat_state_handle.get_agent_edited_paths().await;
+        let out_of_view =
+            read_files_out_of_view(cwd, &self.compaction.files_read.borrow(), &written);
+        // A message the person has just sent is not about the files written before it.
+        let files = if worked_on {
+            written_files_on_disk(cwd, written)
+        } else {
+            Vec::new()
+        };
+        // With a file it wrote, the note after a cut reply says itself that the request is not new.
+        if worked_on && (!cut || files.is_empty()) {
+            self.push_system_reminder(&not_a_new_request(&files));
+        }
+        if cut {
             let taken = self.chat_state_handle.get_estimated_total_tokens().await;
-            let cwd = self.tool_context.cwd.as_path();
-            let written = self.chat_state_handle.get_agent_edited_paths().await;
-            let out_of_view =
-                read_files_out_of_view(cwd, &self.compaction.files_read.borrow(), &written);
-            // A message the person has just sent is not about the files written before it.
-            let files = if worked_on {
-                written_files_on_disk(cwd, written)
-            } else {
-                Vec::new()
-            };
             self.push_system_reminder(&go_on_after_condensing(
                 &files,
                 &out_of_view,
@@ -659,6 +688,15 @@ mod tests {
         assert!(told.contains("at most 60 lines"));
         assert!(told.contains("say so and stop"));
         assert_eq!(go_on_after_condensing(&[], &[], 4_900), parts_advice(4_900));
+    }
+
+    #[test]
+    fn a_request_that_was_worked_on_is_not_started_over() {
+        let told = not_a_new_request(&[]);
+        assert!(told.contains("is not new") && told.contains("give your answer now"));
+        assert!(!told.contains("on disk"));
+        let told = not_a_new_request(&["- catalog.py: 3 lines, ending with: last = 1".to_string()]);
+        assert!(told.contains("catalog.py: 3 lines") && told.contains("more than the summary"));
     }
 
     #[test]

@@ -2135,7 +2135,7 @@ impl SessionActor {
         {
             self.push_system_reminder_with_tag(&hint, self.reminder_wrapper_tag());
         }
-        self.repeat_parts_advice_after_condensing(worked_on).await;
+        self.go_on_note_after_condensing(worked_on).await;
         self.plan_mode.lock().reset_after_compaction();
         self.persist_plan_mode_state();
         self.dispatch_hook(

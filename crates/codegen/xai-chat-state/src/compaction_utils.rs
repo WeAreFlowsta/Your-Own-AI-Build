@@ -330,9 +330,9 @@ fn truncate_tool_result(s: &str, max_bytes: usize) -> Option<std::sync::Arc<str>
     if max_bytes < 1_024 {
         return truncate_text_to_bytes(s, max_bytes);
     }
-    let (kept, dropped) = text_prefix(s, max_bytes, 224)?;
+    let (kept, dropped) = text_prefix(s, max_bytes, 320)?;
     Some(std::sync::Arc::<str>::from(format!(
-        "{kept}\n[... truncated: the last {dropped} bytes are not shown here. NOT FULLY READ: what they hold is unknown, so it has to be read again, by itself, before saying what is or is not in it ...]"
+        "{kept}\n[... truncated: the last {dropped} bytes are not shown here. NOT FULLY READ here. What an earlier summary says was found in it still holds; anything else has to be read again, by itself, before saying what is or is not in it ...]"
     )))
 }
 /// The first part of `s` that leaves `marker_reserve` of `max_bytes` free, and how many bytes that drops.
