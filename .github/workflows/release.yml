@@ -60,6 +60,13 @@ jobs:
         if: runner.os != 'Windows'
         run: cargo build --release -p xai-grok-pager-bin --target ${{ matrix.target }}
 
+      # The search tool runs ripgrep. The other systems' builds fetch it
+      # themselves; for Windows it comes as a zip, so it is fetched here.
+      - name: The search program (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .github/scripts/fetch-ripgrep-windows.ps1
+
       # Windows: link.exe still produces a PDB and hits its public-symbol
       # limit on this workspace (LNK4319), so disable PDB generation outright.
       # RUSTFLAGS replaces .cargo/config.toml's target rustflags, so the

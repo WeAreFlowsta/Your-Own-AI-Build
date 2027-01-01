@@ -261,6 +261,18 @@ pub(crate) fn acp_tool_update(
                     .raw_output(raw_output_json(output, rewriter)),
             ))
         }
+        // A search that did not run is not one that found nothing.
+        ToolOutput::GrepSearch(failed) if output.is_error() => Some(acp::ToolCallUpdate::new(
+            acp::ToolCallId::new(Arc::from(tool_call_id)),
+            acp::ToolCallUpdateFields::new()
+                .status(Some(acp::ToolCallStatus::Failed))
+                .content(Some(vec![acp::ToolCallContent::from(
+                    acp::ContentBlock::Text(acp::TextContent::new(
+                        String::from_utf8_lossy(&failed.stdout).into_owned(),
+                    )),
+                )]))
+                .raw_output(raw_output_json(output, rewriter)),
+        )),
         ToolOutput::GrepSearch(grep_search_output) => Some(acp::ToolCallUpdate::new(
             acp::ToolCallId::new(Arc::from(tool_call_id)),
             acp::ToolCallUpdateFields::new()
@@ -971,6 +983,24 @@ mod tests {
             }
             other => panic!("Expected ReadFile, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn a_search_that_did_not_run_is_not_zero_matches() {
+        let output = ToolOutput::GrepSearch(GrepSearchOutput {
+            stdout: b"Error: the search could not run (No such file)".to_vec(),
+            stderr: vec![],
+            exit_code: 2,
+            match_count: 0,
+            file_matches: vec![],
+        });
+        let update = acp_tool_update(&output, "call-grep", None, None).unwrap();
+        assert_eq!(update.fields.status, Some(acp::ToolCallStatus::Failed));
+        let said = format!("{:?}", update.fields.content);
+        assert!(
+            said.contains("could not run") && !said.contains("0 matches"),
+            "{said}"
+        );
     }
 
     #[test]

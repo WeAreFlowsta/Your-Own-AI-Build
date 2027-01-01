@@ -70,12 +70,17 @@ pub(crate) fn grep_partial_timeout_output(
     output
 }
 
-/// Terminal card when `rg` could not be spawned.
+/// Terminal card when `rg` could not be spawned. The model reads `stdout` alone, and an exit code of 2 is what counts as failed:
+/// said anywhere else, a search that never ran reads as one that found nothing.
 pub(crate) fn spawn_failure_output(error: &io::Error) -> GrepSearchOutput {
     GrepSearchOutput {
-        stdout: Vec::new(),
-        stderr: format!("Error calling tool: {}", error).into_bytes(),
-        exit_code: -1,
+        stdout: format!(
+            "Error: the search could not run ({error}). Nothing was searched, so this does not say that there are no matches. \
+             Read the files, or search with a command in the terminal."
+        )
+        .into_bytes(),
+        stderr: error.to_string().into_bytes(),
+        exit_code: 2,
         match_count: 0,
         file_matches: Vec::new(),
     }

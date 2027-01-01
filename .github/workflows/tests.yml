@@ -44,6 +44,16 @@ jobs:
         with:
           key: tests
 
+      # A debug build carries no search program by itself, and a search in the
+      # app would then fail where the released helper finds something.
+      - name: The search program
+        run: |
+          name=ripgrep-15.0.0-x86_64-unknown-linux-musl
+          curl -fsSL -o "$RUNNER_TEMP/rg.tar.gz" "https://github.com/BurntSushi/ripgrep/releases/download/15.0.0/$name.tar.gz"
+          echo "253ad0fd5fef0d64cba56c70dccdacc1916d4ed70ad057cc525fcdb0c3bbd2a7  $RUNNER_TEMP/rg.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/rg.tar.gz" -C "$RUNNER_TEMP"
+          echo "GROK_TOOLS_BUNDLE_RG_PATH=$RUNNER_TEMP/$name/rg" >> "$GITHUB_ENV"
+
       - name: The helper compiles
         run: |
           cargo build --locked -p xai-grok-pager-bin
@@ -82,10 +92,41 @@ jobs:
       - name: Read tool and its limits
         run: cargo test --locked -p xai-grok-tools --lib -- read_file types::context opencode::write
 
+      - name: Search in a project
+        run: |
+          cargo test --locked -p xai-grok-tools --lib -- grep::ripgrep grep::card
+          cargo test --locked -p xai-grok-shell --lib -- a_search_that_did_not_run
+
       - name: Summarizing a full session
         run: |
           cargo test --locked -p xai-chat-state --lib -- compaction
-          cargo test --locked -p xai-grok-shell --lib -- verbatim_input_tests prepared_compaction_history full_replace_compaction session_compact two_pass length_salvage transient_retry decision_reason_enum
+          cargo test --locked -p xai-grok-shell --lib -- verbatim_input_tests prepared_compaction_history full_replace_compaction session_compact two_pass length_salvage transient_retry decision_reason_enum condensing_
+
+  # Every Windows build up to 0.5.2 went out without the search program.
+  windows-search:
+    name: Search in a project (windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          version: "29.3"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-search
+
+      - name: The search program
+        shell: pwsh
+        run: .github/scripts/fetch-ripgrep-windows.ps1
+
+      - name: The packed program runs and finds a line
+        shell: bash
+        run: cargo test --locked -p xai-grok-tools --lib -- --exact implementations::grok_build::grep::ripgrep::tests::the_packed_program_runs_and_finds_a_line | tee out.txt && grep -q "1 passed" out.txt
 
   audit:
     name: Dependency advisories

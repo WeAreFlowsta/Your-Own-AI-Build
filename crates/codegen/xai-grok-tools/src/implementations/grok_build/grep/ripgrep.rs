@@ -15,11 +15,11 @@ const RG_BYTES: &[u8] = include_bytes!(concat!(
 #[cfg(bundle_rg)]
 fn resolve_bundled_rg() -> Result<Option<PathBuf>, crate::util::vendor::InstallError> {
     crate::util::vendor::resolve(
-        concat!(
-            "rg-",
+        &format!(
+            "rg-{}-{}{}",
             env!("GROK_TOOLS_RG_VER"),
-            "-",
-            env!("GROK_TOOLS_RG_TARGET")
+            env!("GROK_TOOLS_RG_TARGET"),
+            std::env::consts::EXE_SUFFIX
         ),
         RG_BYTES,
         env!("GROK_TOOLS_RG_SHA256"),
@@ -69,4 +69,24 @@ fn rg_from_path_or_runfiles() -> PathBuf {
         }
     }
     PathBuf::from("rg")
+}
+
+/// Run in CI with `GROK_TOOLS_BUNDLE_RG_PATH` set, on Linux and on Windows.
+#[cfg(all(test, bundle_rg))]
+mod tests {
+    #[test]
+    fn the_packed_program_runs_and_finds_a_line() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("orders.py"), "first = 1\nLIMIT = 274\n").unwrap();
+        let packed = super::rg_path().unwrap();
+        assert!(packed.is_absolute(), "not the packed one: {packed:?}");
+        #[allow(clippy::disallowed_methods)]
+        let out = std::process::Command::new(packed)
+            .args(["--line-number", "LIMIT"])
+            .arg(dir.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.contains("2:LIMIT = 274"), "{said} {out:?}");
+    }
 }

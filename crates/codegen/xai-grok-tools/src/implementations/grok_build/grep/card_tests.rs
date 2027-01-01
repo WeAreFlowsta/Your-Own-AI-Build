@@ -106,3 +106,14 @@ fn test_format_content_output_truncated() {
     );
     assert!(result.starts_with("Found at least 1 matching lines"));
 }
+
+/// The model reads `stdout`: an empty one reads as "nothing found".
+#[test]
+fn a_search_that_could_not_start_says_so() {
+    let out = spawn_failure_output(&std::io::Error::from(std::io::ErrorKind::NotFound));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.contains("could not run") && said.contains("does not say that there are no matches")
+    );
+    assert!(crate::types::output::ToolOutput::GrepSearch(out).is_error());
+}

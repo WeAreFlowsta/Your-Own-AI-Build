@@ -35,7 +35,7 @@ use crate::types::tool::{ToolKind, ToolNamespace};
 use serde::{Deserialize, Serialize};
 
 mod capped_output;
-mod card;
+pub(crate) mod card;
 mod offer;
 mod rg_heading;
 mod rg_runner;

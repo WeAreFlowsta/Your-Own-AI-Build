@@ -192,13 +192,9 @@ impl xai_tool_runtime::Tool for GrepTool {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                return Ok(GrepSearchOutput {
-                    stdout: Vec::new(),
-                    stderr: format!("Error spawning rg: {e}").into_bytes(),
-                    exit_code: -1,
-                    match_count: 0,
-                    file_matches: Vec::new(),
-                });
+                return Ok(
+                    crate::implementations::grok_build::grep::card::spawn_failure_output(&e),
+                );
             }
         };
 
