@@ -70,7 +70,8 @@ jobs:
         run: cargo test --locked -p xai-grok-permission-rules
 
       - name: Permissions that are kept, taken back and always asked about
-        run: cargo test --locked -p xai-grok-workspace --lib -- permission::
+        run: |
+          cargo test --locked -p xai-grok-workspace --lib -- permission::
 
       - name: Add-on tools (MCP)
         run: cargo test --locked -p xai-grok-mcp
