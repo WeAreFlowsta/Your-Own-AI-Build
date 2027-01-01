@@ -47,6 +47,8 @@ pub struct KeptPermission {
 #[serde(rename_all = "camelCase")]
 pub struct KeptPermissions {
     pub allowed: Vec<KeptPermission>,
+    /// What is refused without asking.
+    pub refused: Vec<KeptPermission>,
     pub asked_first: Vec<String>,
 }
 
@@ -55,7 +57,7 @@ pub async fn kept_permissions(cwd: &AbsPathBuf, client: Option<&str>) -> KeptPer
     listed(&load_state_from_disk(cwd, client).await)
 }
 
-/// Ask again about one of them. Returns what is left.
+/// Ask again about one of them, whether it was allowed or refused for good. Returns what is left.
 pub async fn take_back(
     cwd: &AbsPathBuf,
     client: Option<&str>,
@@ -94,6 +96,18 @@ pub async fn set_asked_first(
 }
 
 fn listed(state: &PermissionState) -> KeptPermissions {
+    let mut refused = Vec::new();
+    for (kind, values) in [
+        (KeptKind::Command, &state.disallowed_bash_commands),
+        (KeptKind::Site, &state.disallowed_web_fetch_domains),
+        (KeptKind::Tool, &state.disallowed_mcp_tools),
+    ] {
+        refused.extend(values.iter().map(|value| KeptPermission {
+            kind,
+            value: value.clone(),
+        }));
+    }
+    refused.sort();
     let of = |kind: KeptKind, values: &HashSet<String>| -> Vec<KeptPermission> {
         values
             .iter()
@@ -130,6 +144,7 @@ fn listed(state: &PermissionState) -> KeptPermissions {
     asked_first.sort();
     KeptPermissions {
         allowed,
+        refused,
         asked_first,
     }
 }
@@ -153,9 +168,21 @@ fn runs_unasked(cmd: &str, state: &PermissionState) -> bool {
         .is_some_and(|(decision, _)| matches!(decision, Decision::Allow))
 }
 
-/// Remove `kept`, and with it whatever else would still let the same command run unasked: "ask again"
-/// has to mean that it asks again. Whether anything changed.
+/// Remove `kept` from what is allowed and from what is refused. Whether anything changed.
+/// Of the refusals only that one goes: a wider one is its own entry, and is shown as such.
 fn forget(state: &mut PermissionState, kept: &KeptPermission) -> bool {
+    let refused = match kept.kind {
+        KeptKind::Command => state.disallowed_bash_commands.remove(&kept.value),
+        KeptKind::Site => state.disallowed_web_fetch_domains.remove(&kept.value),
+        KeptKind::Tool => state.disallowed_mcp_tools.remove(&kept.value),
+        KeptKind::Pattern | KeptKind::Addon => false,
+    };
+    forget_allowed(state, kept) || refused
+}
+
+/// With it goes whatever else would still let the same command run unasked: "ask again" has to mean
+/// that it asks again.
+fn forget_allowed(state: &mut PermissionState, kept: &KeptPermission) -> bool {
     let value = &kept.value;
     match kept.kind {
         KeptKind::Command => {
@@ -277,6 +304,33 @@ mod tests {
         assert!(!runs_unasked("git push origin main", &state));
 
         assert!(!forget(&mut state, &kept(KeptKind::Command, "never there")));
+    }
+
+    #[test]
+    fn a_refusal_is_shown_and_taken_back_by_itself() {
+        let mut state = commands(&["npm test"]);
+        state.disallowed_bash_commands = ["rm", "rm -rf build"].map(String::from).into();
+        state.disallowed_web_fetch_domains = ["example.org".to_owned()].into();
+        state.disallowed_mcp_tools = ["notes__delete".to_owned()].into();
+        assert_eq!(
+            listed(&state).refused,
+            [
+                kept(KeptKind::Command, "rm"),
+                kept(KeptKind::Command, "rm -rf build"),
+                kept(KeptKind::Site, "example.org"),
+                kept(KeptKind::Tool, "notes__delete"),
+            ]
+        );
+        assert_eq!(shown(&state), ["npm test"]);
+        assert!(forget(&mut state, &kept(KeptKind::Command, "rm")));
+        assert!(!forget(&mut state, &kept(KeptKind::Command, "rm")));
+        assert!(forget(&mut state, &kept(KeptKind::Site, "example.org")));
+        assert!(forget(&mut state, &kept(KeptKind::Tool, "notes__delete")));
+        assert_eq!(
+            listed(&state).refused,
+            [kept(KeptKind::Command, "rm -rf build")]
+        );
+        assert_eq!(shown(&state), ["npm test"]);
     }
 
     #[tokio::test]
